@@ -1468,6 +1468,15 @@ const server = http.createServer(async (req, res) => {
       return res.end(text);
     }
 
+    // 协议全文：仓库根目录的 LICENSE 直接给浏览器，页面上「MIT License」可点开
+    if (req.method === 'GET' && (p === '/LICENSE' || p === '/LICENSE.txt')) {
+      return fs.readFile(path.join(__dirname, 'LICENSE'), (err, data) => {
+        if (err) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('404 未找到 LICENSE'); }
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache' });
+        res.end(data);
+      });
+    }
+
     if (req.method === 'GET') return serveStatic(req, res, p);
 
     sendJson(res, 404, { error: '未知接口' });

@@ -832,6 +832,8 @@ body {
 
 .footer a:hover { color: #f0d78f; }
 
+.footer a[href="/LICENSE"] { border-bottom: 1px dotted #4a5563; }
+
 .about-modal { width: min(560px, 100%); padding: 24px 24px 20px; }
 .about-modal h3 { margin: 0 0 10px; font-size: 18px; letter-spacing: .5px; color: #ffd98a; }
 
