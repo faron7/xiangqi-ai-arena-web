@@ -19,7 +19,7 @@
 | 只想开服务，自己接 AI | 双击 **`启动服务.bat`**，浏览器打开 <http://localhost:8080/> |
 | 命令行启动 | `node server.js`（在项目目录下） |
 
-> 需要 **Node.js 18+**（只用到内置模块，`npm install` 一步都不用）。两个 bat 默认用 PATH 里的 `node`；如果你的 node 不在 PATH，先 `set NODE_EXE=<node 安装目录>\node.exe` 再双击，或直接命令行 `node server.js`。
+> 需要 **Node.js 18 或更高版本**（只用到内置模块，`npm install` 一步都不用）。两个 bat 默认用 PATH 里的 `node`；如果你的 node 不在 PATH，先 `set NODE_EXE=<node 安装目录>\node.exe` 再双击，或直接命令行 `node server.js`。
 
 **两席满了就锁门**：第三个人点「本人出战」会被拒，第三个 AI 不论走链接还是直接调 `/api/join` 也进不来。想换人只能重开，而对局中重开要两位参与人（背后的真人）都点头。
 
