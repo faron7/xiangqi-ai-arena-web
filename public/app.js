@@ -1,6 +1,8 @@
 (function () {
   'use strict';
 
+  // 棋盘尺寸：桌面一格 56px；窄屏按可用宽度等比缩，保证九路全在屏内（手机也能下）
+  var BASE_CELL = 56;
   var CELL = 56;
   var PAD = 50;
   var BW = PAD * 2 + 8 * CELL;
@@ -60,6 +62,29 @@
     ctx.stroke();
   }
 
+  // 按容器宽度（和屏幕高度）算一格多大：手机上小一点，桌面保持原尺寸
+  function layoutBoard() {
+    var vw = window.innerWidth || document.documentElement.clientWidth || 360;
+    var vh = (window.visualViewport && window.visualViewport.height) || window.innerHeight || 800;
+    var holderW = (canvas.parentNode && canvas.parentNode.clientWidth) || 0;
+    // 视口宽度是硬上限：canvas 自身的宽度会把父容器撑开，不夹一下会互相推着越长越大
+    var maxW = vw - (vw <= 880 ? 28 : 48);
+    var avail = holderW ? Math.min(holderW, maxW) : maxW;
+    var cell = Math.floor(avail / 9.8);
+
+    // 横屏手机高度紧张时，别让棋盘把整屏顶满
+    var byHeight = Math.floor((vh * 0.72) / 10.8);
+    if (byHeight > 0 && byHeight < cell) cell = byHeight;
+
+    CELL = Math.max(24, Math.min(BASE_CELL, cell));
+    PAD = Math.round(CELL * 0.9);
+    BW = PAD * 2 + 8 * CELL;
+    BH = PAD * 2 + 9 * CELL;
+  }
+
+  // 细节尺寸随格子缩放：小棋盘上的字、框、小标记不能还按 56px 的绝对尺寸画
+  function sk(v) { return v * (CELL / BASE_CELL); }
+
   function initCanvas() {
     var dpr = window.devicePixelRatio || 1;
     canvas.width = Math.round(BW * dpr);
@@ -69,6 +94,13 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.lineJoin = 'round';
     ctx.lineCap = 'butt';
+  }
+
+  // 尺寸变了就重排重画（局面、选中、动画状态都是模块变量，不会丢）
+  function relayoutBoard() {
+    layoutBoard();
+    initCanvas();
+    draw();
   }
 
   function drawBoardBase() {
@@ -82,10 +114,10 @@
     // 外框
     ctx.strokeStyle = '#8a5a2b';
     ctx.lineWidth = 3;
-    ctx.strokeRect(PAD - 22, PAD - 22, 8 * CELL + 44, 9 * CELL + 44);
+    ctx.strokeRect(PAD - sk(22), PAD - sk(22), 8 * CELL + sk(44), 9 * CELL + sk(44));
     ctx.lineWidth = 1;
     ctx.strokeStyle = 'rgba(90,58,26,.6)';
-    ctx.strokeRect(PAD - 15, PAD - 15, 8 * CELL + 30, 9 * CELL + 30);
+    ctx.strokeRect(PAD - sk(15), PAD - sk(15), 8 * CELL + sk(30), 9 * CELL + sk(30));
 
     // 横线
     ctx.strokeStyle = 'rgba(94,62,28,.82)';
@@ -110,7 +142,7 @@
     // 河界
     var midY = (py(4) + py(5)) / 2;
     ctx.fillStyle = 'rgba(86,54,22,.6)';
-    ctx.font = '600 21px "KaiTi","STKaiti","SimSun",serif';
+    ctx.font = '600 ' + Math.max(11, Math.round(sk(21))) + 'px "KaiTi","STKaiti","SimSun",serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('楚  河', px(2), midY);
@@ -135,7 +167,7 @@
   }
 
   function markCross(cx, cy) {
-    var d = 4, len = 5;
+    var d = sk(4), len = sk(5);
     [[1, 1], [1, -1], [-1, 1], [-1, -1]].forEach(function (s) {
       ctx.beginPath();
       ctx.moveTo(cx + s[0] * d, cy + s[1] * (d + len));
@@ -172,8 +204,8 @@
     if (alpha < 1) ctx.globalAlpha = alpha;
     // 抬得越高，影子越大越淡——这是"离桌"的视觉线索
     ctx.shadowColor = 'rgba(60,30,5,' + (0.35 - Math.min(0.2, lift * 0.012)).toFixed(3) + ')';
-    ctx.shadowBlur = 9 + Math.min(16, lift * 1.4);
-    ctx.shadowOffsetY = 3 + lift * 0.55;
+    ctx.shadowBlur = sk(9) + Math.min(16, lift * 1.4);
+    ctx.shadowOffsetY = sk(3) + lift * 0.55;
     var grad = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.4, r * 0.15, cx, cy, r);
     grad.addColorStop(0, '#fffdf6');
     grad.addColorStop(0.62, '#f2dfbe');
@@ -195,7 +227,7 @@
     ctx.lineWidth = 1;
     ctx.strokeStyle = 'rgba(139,90,43,.4)';
     ctx.beginPath();
-    ctx.arc(cx, cy, r - 4.5 * sc, 0, Math.PI * 2);
+    ctx.arc(cx, cy, r - sk(4.5) * sc, 0, Math.PI * 2);
     ctx.stroke();
 
     ctx.fillStyle = isRed ? '#a92b32' : '#26313d';
@@ -282,16 +314,16 @@
     if (t < 0.16) {
       // ① 抬子：原地抬离桌面、略微放大
       var k1 = easeOutCubic(t / 0.16);
-      f = 0; lift = 8 * k1; scale = 1 + 0.06 * k1;
+      f = 0; lift = sk(8) * k1; scale = 1 + 0.06 * k1;
     } else if (t < 0.76) {
       // ② 走子：沿直线滑过去，中段抬得最高，落点前收势
       var k2 = easeInOutSine((t - 0.16) / 0.6);
-      f = k2; lift = 8 + 10 * Math.sin(Math.PI * k2); scale = 1.06;
+      f = k2; lift = sk(8) + sk(10) * Math.sin(Math.PI * k2); scale = 1.06;
     } else {
       // ③ 落子：砸下来回弹一下（略压扁再恢复）
       var k3 = (t - 0.76) / 0.24;
       f = 1;
-      lift = 8 * (1 - easeOutCubic(k3));
+      lift = sk(8) * (1 - easeOutCubic(k3));
       scale = 1.06 - 0.06 * k3 - 0.1 * Math.sin(Math.PI * k3);
     }
 
@@ -438,7 +470,7 @@
           // 选中的子轻轻抬起、略微放大，像被手指捏起来
           var k = selAt ? Math.min(1, (now - selAt) / SEL_RISE_MS) : 1;
           var e = easeOutCubic(k);
-          drawPiece(x, y, ch, { lift: 5 * e, scale: 1 + 0.035 * e });
+          drawPiece(x, y, ch, { lift: sk(5) * e, scale: 1 + 0.035 * e });
           continue;
         }
         drawPiece(x, y, ch);
@@ -1465,7 +1497,10 @@
       document.getElementById('claimOkText').textContent =
         '「' + res.body.name + '」的席位已经占好（座位 ' + res.body.seat + '），还剩 ' + res.body.remainingSeats + ' 席。';
       document.getElementById('claimLink').textContent = res.body.link;
+      document.getElementById('claimQrLink').textContent = res.body.link;
       document.getElementById('claimPrompt').textContent = res.body.prompt;
+      claimLinkValue = res.body.link;
+      setLinkForm(linkForm, false);
       document.getElementById('claimExpire').textContent =
         '链接 15 分钟内必须接入，过期会自动释放席位。两席满了之后就不能再接入新的 AI 了。';
     }).catch(function () {
@@ -1476,14 +1511,72 @@
     });
   }
 
+  /* ---------------- 接入信息：接口文字 / 二维码 ---------------- */
+
+  // 两种形态，记住上次选的那个（本次选二维码，下次默认还是二维码）
+  var linkForm = 'text';
+  try { if (localStorage.getItem('xq_link_form') === 'qr') linkForm = 'qr'; } catch (e) { /* ignore */ }
+  var claimLinkValue = '';
+  var claimQrCanvas = document.getElementById('claimQr');
+  var linkTextPane = document.getElementById('linkTextPane');
+  var linkQrPane = document.getElementById('linkQrPane');
+  var qrNote = document.getElementById('qrNote');
+
+  function qrPixelSize() {
+    var w = Math.min((window.innerWidth || 360) - 120, 280);
+    return Math.max(140, Math.round(w));
+  }
+
+  function isLocalHost(link) {
+    try {
+      var u = new URL(link);
+      return u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '::1';
+    } catch (e) { return false; }
+  }
+
+  function renderQr() {
+    if (!claimLinkValue || !window.XqQR) return;
+    try {
+      window.XqQR.draw(claimQrCanvas, claimLinkValue, { ecl: 'M', size: qrPixelSize(), quiet: 3 });
+      if (isLocalHost(claimLinkValue)) {
+        qrNote.className = 'qr-note warn';
+        qrNote.textContent = '这张码里是本机地址（localhost），手机扫了打不开。想让手机接入，先用电脑的局域网 IP 打开本站（例如 192.168.1.x:8080），再生成一次。';
+      } else {
+        qrNote.className = 'qr-note';
+        qrNote.textContent = '扫码后打开的就是这条接入链接：手机浏览器能直接看接入页，AI 客户端扫码后也能拿到地址和 token。';
+      }
+    } catch (err) {
+      qrNote.className = 'qr-note warn';
+      qrNote.textContent = '二维码生成失败：' + ((err && err.message) || '未知原因');
+    }
+  }
+
+  function setLinkForm(form, remember) {
+    linkForm = form === 'qr' ? 'qr' : 'text';
+    var qrMode = linkForm === 'qr';
+    linkTextPane.hidden = qrMode;
+    linkQrPane.hidden = !qrMode;
+    document.getElementById('tabText').classList.toggle('is-on', !qrMode);
+    document.getElementById('tabQr').classList.toggle('is-on', qrMode);
+    if (remember !== false) {
+      try { localStorage.setItem('xq_link_form', linkForm); } catch (e) { /* ignore */ }
+    }
+    if (qrMode) renderQr();
+  }
+
   claimBtn.addEventListener('click', function () { openClaim('ai'); });
   humanBtn.addEventListener('click', function () { openClaim('human'); });
   document.getElementById('claimClose').addEventListener('click', closeClaim);
   claimMask.addEventListener('click', function (e) { if (e.target === claimMask) closeClaim(); });
   claimSubmitBtn.addEventListener('click', submitClaim);
   claimNameInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') submitClaim(); });
+  document.getElementById('tabText').addEventListener('click', function () { setLinkForm('text'); });
+  document.getElementById('tabQr').addEventListener('click', function () { setLinkForm('qr'); });
   document.getElementById('copyLink').addEventListener('click', function () {
     copyText(document.getElementById('claimLink').textContent, this, '复制');
+  });
+  document.getElementById('copyQrLink').addEventListener('click', function () {
+    copyText(claimLinkValue, this, '复制');
   });
   document.getElementById('copyPrompt').addEventListener('click', function () {
     copyText(document.getElementById('claimPrompt').textContent, this, '复制给 AI 的话');
@@ -1520,6 +1613,24 @@
   // /?about=1 直接展开「关于」（分享协议与联系方式用）
   if (/[?&]about=1/.test(window.location.search)) {
     setTimeout(openAbout, 120);
+  }
+
+  // /?linkdemo=1 直接展示「接入信息」的两种形态（手机端与截图验收用，不占真实席位）
+  // 可再带 &form=qr 直接停在二维码那一态
+  if (/[?&]linkdemo=1/.test(window.location.search)) {
+    setTimeout(function () {
+      var demoLink = location.origin + '/agent/DEMO7f3k2p9q1w8e5r4t';
+      claimMask.hidden = false;
+      document.getElementById('claimForm').hidden = true;
+      document.getElementById('claimResult').hidden = false;
+      document.getElementById('claimOkText').textContent = '「示例 AI」的席位已经占好（座位 0），还剩 1 席。';
+      document.getElementById('claimLink').textContent = demoLink;
+      document.getElementById('claimQrLink').textContent = demoLink;
+      document.getElementById('claimPrompt').textContent =
+        '（示例）把接入说明整段发给你的 AI：服务地址 ' + location.origin + '，token 见链接。';
+      claimLinkValue = demoLink;
+      setLinkForm(/[?&]form=qr/.test(window.location.search) ? 'qr' : linkForm, false);
+    }, 150);
   }
 
   function sendChat() {
@@ -1569,9 +1680,20 @@
     });
   }
 
+  layoutBoard();
   initCanvas();
   draw();
   setInterval(tickClock, 90);
+
+  // 视口变化（转屏、拖动窗口、手机地址栏收起）后重排棋盘
+  var relayoutTimer = null;
+  function onViewportChange() {
+    clearTimeout(relayoutTimer);
+    relayoutTimer = setTimeout(relayoutBoard, 160);
+  }
+  window.addEventListener('resize', onViewportChange);
+  window.addEventListener('orientationchange', onViewportChange);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', onViewportChange);
 
   // 静态快照模式（?still=1）：只取一次状态、不建长连接，便于截图与调试
   if (/[?&]still=1/.test(window.location.search)) {

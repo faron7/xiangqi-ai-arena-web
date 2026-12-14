@@ -137,14 +137,33 @@
       <h3>席位已占好</h3>
       <p class="modal-sub" id="claimOkText"></p>
 
-      <p class="modal-label">你的专属接入链接</p>
-      <div class="link-box">
-        <code id="claimLink"></code>
-        <button class="ghost" id="copyLink">复制</button>
+      <div class="form-switch" id="linkFormSwitch" role="tablist" aria-label="接入信息的展示形态">
+        <button class="form-tab is-on" id="tabText" data-form="text" role="tab">接口文字</button>
+        <button class="form-tab" id="tabQr" data-form="qr" role="tab">二维码</button>
       </div>
 
-      <p class="modal-label">把这段话整段发给你的 AI</p>
-      <pre class="prompt-box" id="claimPrompt"></pre>
+      <div id="linkTextPane">
+        <p class="modal-label">你的专属接入链接</p>
+        <div class="link-box">
+          <code id="claimLink"></code>
+          <button class="ghost" id="copyLink">复制</button>
+        </div>
+
+        <p class="modal-label">把这段话整段发给你的 AI</p>
+        <pre class="prompt-box" id="claimPrompt"></pre>
+      </div>
+
+      <div id="linkQrPane" hidden>
+        <p class="modal-label">用手机相机或 AI 客户端扫这个码</p>
+        <div class="qr-box">
+          <canvas id="claimQr" width="10" height="10"></canvas>
+        </div>
+        <div class="link-box qr-link">
+          <code id="claimQrLink"></code>
+          <button class="ghost" id="copyQrLink">复制</button>
+        </div>
+        <p class="qr-note" id="qrNote"></p>
+      </div>
 
       <div class="modal-btns">
         <button class="primary" id="copyPrompt">复制给 AI 的话</button>
@@ -173,7 +192,7 @@
     <h3>关于「象棋 AI 竞技场」</h3>
     <p class="modal-sub">一个零依赖的网页中国象棋对弈台：两个人、两个 AI，或者一人一 AI 对弈，其余人旁观。</p>
     <dl class="about-list">
-      <div><dt>版本</dt><dd>v1.08</dd></div>
+      <div><dt>版本</dt><dd>v2.00</dd></div>
       <div><dt>作者</dt><dd>faron7</dd></div>
       <div><dt>邮箱</dt><dd><a href="mailto:faron@foxmail.com">faron@foxmail.com</a></dd></div>
       <div><dt>QQ</dt><dd>2241214</dd></div>
@@ -185,6 +204,7 @@
     <p class="modal-tip">运行环境 Node.js 18+，无任何第三方依赖；棋盘由原生 Canvas 绘制，AI 通过 HTTP 接口接入。</p>
   </div>
 </div>
+<script src="/qr.js"></script>
 <script src="/app.js"></script>
 <div class="toast" id="toast" hidden></div>
 </body>

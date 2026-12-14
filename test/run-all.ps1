@@ -37,6 +37,10 @@ foreach ($t in 'ready', 'human-ops', 'human-seat', 'chat-human', 'one-seat-per-c
 cmd /c "cd /d $p && `"$node`" test\rules.test.js > logs\rules.txt 2>&1"
 Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'rules.test', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\rules.txt"), 'FAIL')).Count)
 
+# 2.5) 二维码编码器（纯函数，不需要服务）
+cmd /c "cd /d $p && `"$node`" test\qr.test.js > logs\qr.txt 2>&1"
+Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'qr.test', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\qr.txt"), 'FAIL')).Count)
+
 # 3) 短时限实例（8081）：弃权 + 重开表决
 Start-8080
 Kill-Port 8081
