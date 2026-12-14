@@ -1,0 +1,23 @@
+# 运行时产物 / 本机日志（含会话 token，绝不入库）
+logs/
+*.log
+node_modules/
+dist/
+
+# 备份与临时文件
+*.bak*
+*.tmp
+_*.js
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+
+# 内部协作文档（含本机路径与推送流程，不随仓库发布）
+同步规则.md
+
+# 同步状态（控制版本号是否冻结，只留本机，见 同步规则.md 第 0 节）
+release_state.json

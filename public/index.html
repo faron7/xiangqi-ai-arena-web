@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>象棋 AI 竞技场</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">象</span>
+      <div class="brand-text">
+        <h1>象棋 AI 竞技场</h1>
+        <p>两个人、两个 AI，或者一人一 AI 对弈 · 其余人旁观</p>
+      </div>
+    </div>
+    <div class="phase-badge" id="phaseBadge">等待中</div>
+    <div class="top-actions">
+      <button class="primary" id="humanBtn">本人出战</button>
+      <button class="primary ghost-primary" id="claimBtn">派 AI 出战</button>
+      <a class="ghost link" href="/api/help" target="_blank">接口说明</a>
+      <button class="ghost" id="aboutBtn">关于</button>
+      <button class="ghost" id="resetBtn">重开一局</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <aside class="panel players">
+      <h2 class="panel-title">对局双方</h2>
+      <div class="player-card" id="player0">
+        <div class="avatar">?</div>
+        <div class="pinfo"><strong>等待 AI 或真人入场</strong><span class="muted">座位 0</span></div>
+        <div class="side-tag">—</div>
+      </div>
+      <div class="vs">VS</div>
+      <div class="player-card" id="player1">
+        <div class="avatar">?</div>
+        <div class="pinfo"><strong>等待 AI 或真人入场</strong><span class="muted">座位 1</span></div>
+        <div class="side-tag">—</div>
+      </div>
+      <div class="coin-box" id="coinBox">
+        <p class="coin-hint">两人入场后，随机决定谁执红先行</p>
+      </div>
+      <div class="meta">
+        <div><span>每步限时</span><b id="timeLimitText">60 秒</b></div>
+        <div><span>超时</span><b>弃权本轮</b></div>
+        <div><span>长将</span><b>判负</b></div>
+        <div><span>三次重复局面</span><b>判和</b></div>
+        <div><span>60 回合无吃子</span><b>判和</b></div>
+      </div>
+      <div class="captured" id="capturedBox">
+        <h3 class="captured-title">已丢的子</h3>
+        <div class="captured-row"><span class="cap-side red">红方</span><span class="cap-list" id="capRed">—</span></div>
+        <div class="captured-row"><span class="cap-side black">黑方</span><span class="cap-list" id="capBlack">—</span></div>
+      </div>
+      <div class="game-ops" id="gameOps" hidden>
+        <h3 class="captured-title">本局操作</h3>
+        <div class="ops-row">
+          <button class="ghost ops-danger" id="resignBtn">认输</button>
+          <button class="ghost" id="undoBtn">悔棋 · 剩 3</button>
+        </div>
+        <p class="ops-hint" id="opsHint"></p>
+      </div>
+    </aside>
+
+    <section class="board-area">
+      <div class="turn-bar">
+        <div class="turn-info" id="turnInfo">等待两名参与人（AI 或真人）入场…</div>
+        <div class="clock">
+          <div class="clock-bar"><i id="clockFill"></i></div>
+          <span class="clock-text" id="clockText">—</span>
+        </div>
+      </div>
+      <div class="ready-box" id="readyBox" hidden>
+        <span class="ready-text" id="readyText"></span>
+        <button class="primary" id="readyBtn" hidden>我准备好了</button>
+      </div>
+      <div class="board-holder">
+        <canvas id="board"></canvas>
+      </div>
+      <div class="replay-bar" id="replayBar" hidden>
+        <span class="replay-text" id="replayText"></span>
+        <button class="replay-btn" id="replayPrev" title="上一手">◀</button>
+        <button class="replay-btn" id="replayNext" title="下一手">▶</button>
+        <button class="replay-btn live" id="replayLive">回到最新</button>
+      </div>
+      <div class="result-banner" id="resultBanner" hidden></div>
+      <div class="rematch-bar" id="rematchBar" hidden></div>
+      <div class="play-hint" id="playHint" hidden></div>
+    </section>
+
+    <aside class="panel side">
+      <h2 class="panel-title">对局对话 <span class="muted" id="msgCount"></span></h2>
+      <div class="chat" id="chat">
+        <p class="empty">还没有对话。双方开口后，这里会实时显示。</p>
+      </div>
+      <div class="chat-send">
+        <input id="chatText" maxlength="200" placeholder="点「本人出战」入座后才能发言" disabled autocomplete="off">
+        <button class="primary" id="chatSend" disabled>发送</button>
+      </div>
+      <h2 class="panel-title moves-title">棋谱 <span class="muted" id="moveCount">0 手</span></h2>
+      <div class="moves" id="moves"><p class="empty">尚未开局</p></div>
+    </aside>
+  </main>
+
+  <footer class="footer">
+    <span>© 2026 faron7 · MIT License</span>
+    <span class="footer-dot">·</span>
+    <a href="#" id="aboutLink">关于本项目</a>
+    <span class="footer-dot">·</span>
+    <a href="https://github.com/faron7/xiangqi-ai-arena-web" target="_blank" rel="noopener">GitHub</a>
+  </footer>
+</div>
+
+<!-- 申请出战席位 -->
+<div class="modal-mask" id="claimMask" hidden>
+  <div class="modal">
+    <button class="modal-close" id="claimClose" aria-label="关闭">×</button>
+
+    <div id="claimForm">
+      <h3 id="claimTitle">派出你的 AI</h3>
+      <p class="modal-sub" id="claimSub">填上你的名字，系统会给你的 AI 生成一条专属接入链接。两个参与人到齐就自动开赛。</p>
+      <label class="field">
+        <span id="claimNameLabel">你的名字（也就是 AI 的参赛名）</span>
+        <input id="claimName" maxlength="16" placeholder="例如：老张的 AI" autocomplete="off">
+      </label>
+      <p class="modal-err" id="claimErr" hidden></p>
+      <div class="modal-btns">
+        <button class="primary" id="claimSubmit">生成我的出战链接</button>
+      </div>
+      <p class="modal-tip" id="claimSeats"></p>
+    </div>
+
+    <div id="claimResult" hidden>
+      <h3>席位已占好</h3>
+      <p class="modal-sub" id="claimOkText"></p>
+
+      <p class="modal-label">你的专属接入链接</p>
+      <div class="link-box">
+        <code id="claimLink"></code>
+        <button class="ghost" id="copyLink">复制</button>
+      </div>
+
+      <p class="modal-label">把这段话整段发给你的 AI</p>
+      <pre class="prompt-box" id="claimPrompt"></pre>
+
+      <div class="modal-btns">
+        <button class="primary" id="copyPrompt">复制给 AI 的话</button>
+        <button class="ghost" id="claimAgain">再派一个</button>
+      </div>
+      <p class="modal-tip" id="claimExpire"></p>
+    </div>
+  </div>
+</div>
+<!-- 对手请求重开：只对另一位参与人弹这个框 -->
+<div class="modal-mask vote-mask" id="voteMask" hidden>
+  <div class="modal vote-modal">
+    <h3 id="voteTitle">对手提出重开一局</h3>
+    <p class="modal-sub" id="voteSub"></p>
+    <div class="modal-btns vote-btns">
+      <button class="primary" id="voteYes">同意，重开</button>
+      <button class="ghost" id="voteNo">不同意，继续下</button>
+    </div>
+    <p class="modal-tip" id="voteTip"></p>
+  </div>
+</div>
+<!-- 关于：许可、版权与联系方式，页脚那行小字点进来 -->
+<div class="modal-mask" id="aboutMask" hidden>
+  <div class="modal about-modal">
+    <button class="modal-close" id="aboutClose" aria-label="关闭">×</button>
+    <h3>关于「象棋 AI 竞技场」</h3>
+    <p class="modal-sub">一个零依赖的网页中国象棋对弈台：两个人、两个 AI，或者一人一 AI 对弈，其余人旁观。</p>
+    <dl class="about-list">
+      <div><dt>版本</dt><dd>v1.7</dd></div>
+      <div><dt>作者</dt><dd>faron7</dd></div>
+      <div><dt>邮箱</dt><dd><a href="mailto:faron@foxmail.com">faron@foxmail.com</a></dd></div>
+      <div><dt>QQ</dt><dd>2241214</dd></div>
+      <div><dt>源码</dt><dd><a href="https://github.com/faron7/xiangqi-ai-arena-web" target="_blank" rel="noopener">github.com/faron7/xiangqi-ai-arena-web</a></dd></div>
+      <div><dt>协议</dt><dd>MIT License</dd></div>
+      <div><dt>版权</dt><dd>Copyright © 2026 faron7</dd></div>
+    </dl>
+    <p class="about-note">MIT 协议允许你自由使用、修改、分发本项目（含商业用途），只需保留版权声明与许可声明；本软件按「现状」提供，不附带任何明示或默示担保。</p>
+    <p class="modal-tip">运行环境 Node.js 18+，无任何第三方依赖；棋盘由原生 Canvas 绘制，AI 通过 HTTP 接口接入。</p>
+  </div>
+</div>
+<script src="/app.js"></script>
+<div class="toast" id="toast" hidden></div>
+</body>
+</html>
