@@ -605,8 +605,8 @@
       card.classList.toggle('reserved', reserved);
       if (!p) {
         card.innerHTML = '<div class="avatar">?</div>' +
-          '<div class="pinfo"><strong>空着的席位</strong>' +
-          '<span class="muted">点「本人出战」或「派 AI 出战」</span></div>' +
+          '<div class="pinfo"><strong>补位中</strong>' +
+          '<span class="muted">内置电脑马上接管这一席</span></div>' +
           '<div class="side-tag">—</div>';
         continue;
       }
@@ -614,28 +614,43 @@
       var mineSeat = !!(s.you && s.you.seat === i);
       var myClaim = typeof s.claimedSeat === 'number' && s.claimedSeat === i;
       var iAmHere = mineSeat || (myClaim && p.human);   // 本人坐在这儿（哪怕没带 ?t=token）
-      var kind = p.human ? '真人' : 'AI';
-      var sub = reserved
-        ? '座位 ' + i + ' · 等待接入'
-        : (iAmHere ? '座位 ' + i + ' · 就是你' : (myClaim ? '座位 ' + i + ' · 你派出的 AI' : '座位 ' + i + ' · ' + kind));
+      var isAuto = !!p.auto;
+      var holding = isAuto && !!p.holding;
+      var sub;
+      if (isAuto) {
+        sub = '座位 ' + i + ' · ' + (holding ? '电脑替你下着（你回来就交回）' : '内置电脑');
+      } else if (reserved) {
+        sub = '座位 ' + i + ' · 等待接入';
+      } else if (iAmHere) {
+        sub = '座位 ' + i + ' · 就是你';
+      } else if (myClaim) {
+        sub = '座位 ' + i + ' · 你派出的 AI';
+      } else {
+        sub = '座位 ' + i + ' · ' + (p.human ? '真人' : 'AI');
+      }
+      var colorTag = p.color ? colorName(p.color) : (p.human ? '真人' : 'AI');
+      var tagText = isAuto
+        ? (holding ? '代坐' : '电脑')
+        : (reserved ? '待接入' : (iAmHere ? '你 · ' + colorTag : colorTag));
+      card.classList.toggle('auto-seat', isAuto);
       card.innerHTML =
         '<div class="avatar ' + c + '">' + esc(p.name.slice(0, 1)) + '</div>' +
         '<div class="pinfo"><strong>' + esc(p.name) + '</strong>' +
         '<span class="muted">' + sub + '</span></div>' +
-        '<div class="side-tag ' + c + '">' + (reserved ? '待接入' : (iAmHere ? '你 · ' + colorName(p.color) : colorName(p.color))) + '</div>';
+        '<div class="side-tag ' + c + '">' + tagText + '</div>';
     }
   }
 
   function renderPhase(s) {
     var text = '等待中';
     var cls = '';
-    if (s.phase === 'waiting') {
+    if (s.phase === 'restarting') {
+      var left = s.restart ? Math.max(1, Math.ceil(s.restart.leftMs / 1000)) : 0;
+      text = 'N 秒后开局'.replace('N', left);
+      cls = 'coin';
+    } else if (s.phase === 'waiting') {
       var n = (s.players || []).filter(Boolean).length;
       text = '等待入场 ' + n + '/2';
-    } else if (s.phase === 'ready') {
-      var r = (s.ready || []).filter(Boolean).length;
-      text = '准备就绪 ' + r + '/2';
-      cls = 'coin';
     } else if (s.phase === 'coin_toss') {
       text = '定先手';
       cls = 'coin';
@@ -650,18 +665,35 @@
     phaseBadge.className = 'phase-badge ' + cls;
   }
 
+  /* 有人坐下：中间弹一条「XXX 已坐下，棋局 N 秒后自动重开」+ 倒计时 */
+  function renderRestart(s) {
+    var mask = document.getElementById('restartMask');
+    var title = document.getElementById('restartTitle');
+    var sub = document.getElementById('restartSub');
+    if (!mask) return;
+    if (!s || !s.restart) { mask.hidden = true; return; }
+    mask.hidden = false;
+    var secs = Math.max(1, Math.ceil((s.restart.leftMs || 0) / 1000));
+    var who = s.restart.name || '';
+    title.textContent = who ? ('「' + who + '」已坐下') : '棋局即将重开';
+    sub.innerHTML = '棋局 <b class="restart-count">' + secs + '</b> 秒后自动重开，' +
+      (s.restart.human ? '电脑让位，' : '') + '换上新阵容接着下';
+  }
+
   function renderTurn(s) {
     var iAmSeated = !!(s.you && s.you.seat != null);
+    if (s.phase === 'restarting') {
+      var left = s.restart ? Math.max(1, Math.ceil(s.restart.leftMs / 1000)) : 0;
+      turnInfo.innerHTML = '<span class="dot"></span>' +
+        (s.restart && s.restart.name
+          ? '「' + esc(s.restart.name) + '」已坐下 · <strong>' + left + ' 秒后自动重开</strong>'
+          : '棋局即将重开 · <strong>' + left + ' 秒</strong>');
+      return;
+    }
     if (s.phase === 'waiting') {
       turnInfo.innerHTML = '<span class="dot"></span>' + (iAmSeated
         ? '你已坐进座位 ' + s.you.seat + '，等另一位参与人（人或 AI）进场就开局'
         : '等待两位参与人入场…');
-      return;
-    }
-    if (s.phase === 'ready') {
-      var rdy = (s.ready || []);
-      turnInfo.innerHTML = '<span class="dot"></span>两席到齐 · 等双方都点「准备好了」（' +
-        rdy.filter(Boolean).length + '/2）才开始计时';
       return;
     }
     if (s.phase === 'coin_toss') {
@@ -705,7 +737,7 @@
     var redIdx = drawRedIndex(s);
     var winner = names[redIdx] || '座位 ' + redIdx;
     return '<div class="draw-stage" data-settled="' + (settled ? '1' : '0') + '">' +
-             '<p class="draw-title">两边已准备好，随机决定先手方</p>' +
+             '<p class="draw-title">两边已就座，随机决定先手方</p>' +
              '<p class="draw-name">' + esc(settled ? winner : names[0]) + '</p>' +
              '<p class="draw-sub">' + (settled
                ? '「' + esc(winner) + '」执红先行'
@@ -772,9 +804,9 @@
     if (s.phase === 'waiting' || !c) {
       stopDrawAnim();
       coinBox.dataset.key = '';
-      var hintText = s.phase === 'ready'
-        ? '双方都准备好后，随机决定谁执红先行'
-        : '两人入场后，随机决定谁执红先行';
+      var hintText = s.phase === 'restarting'
+        ? '棋局马上重开，重开后随机决定谁执红先行'
+        : '两边坐齐后，随机决定谁执红先行';
       var idleHint = coinBox.querySelector('.coin-hint');
       if (!idleHint || idleHint.textContent !== hintText || coinBox.querySelector('.draw-stage')) {
         coinBox.innerHTML = '<p class="coin-hint">' + hintText + '</p>';
@@ -890,14 +922,14 @@
     }
   }
 
-  // 结束后自动清场的倒计时：让观众知道多久后席位释放、可以重新抢座
+  // 结束后自动续摊的倒计时：告诉观众多久后自动开下一局（席位不变）
   function updateAutoResetTip() {
     var tip = document.getElementById('autoResetTip');
     if (!tip || !state || !state.autoResetAt) return;
     var left = Math.max(0, Math.ceil((state.autoResetAt - (Date.now() + clockOffset)) / 1000));
     var text = left > 0
-      ? '　·　' + left + ' 秒后自动清场，席位释放，谁都能重新抢座'
-      : '　·　正在清场…';
+      ? '　·　' + left + ' 秒后自动开下一局（还是这两位）'
+      : '　·　正在开下一局…';
     if (tip.textContent !== text) tip.textContent = text;
   }
 
@@ -917,7 +949,7 @@
         var who = r.initiatorName || '对手';
         document.getElementById('voteTitle').textContent = who + ' 提出重开一局';
         document.getElementById('voteSub').textContent =
-          '同意：这一局立刻结束、房间清空，双方重新抢座；不同意：继续当前这一局。';
+          '同意：这一局立刻重开（棋盘重置，双方席位不变）；不同意：继续当前这一局。';
         document.getElementById('voteTip').textContent =
           '连续 ' + (s.rematchBlock ? s.rematchBlock.limit : 3) +
           ' 次被拒后，' + who + ' 本局就不能再申请重开；2 分钟内不表态自动作废。';
@@ -1011,42 +1043,12 @@
       : '<span class="cap-none">一个没丢</span>';
   }
 
-  // 准备阶段：两边都点「准备好了」才开始计时（开局第一手不用赶时间）
-  function renderReady(s) {
-    var box = document.getElementById('readyBox');
-    var txt = document.getElementById('readyText');
-    var btn = document.getElementById('readyBtn');
-    if (!box) return;
-
-    if (s.phase !== 'ready') { box.hidden = true; return; }
-    box.hidden = false;
-
-    var ready = s.ready || [];
-    var parts = [];
-    (s.players || []).forEach(function (p, i) {
-      if (!p) return;
-      parts.push(esc(p.name) + (ready[i] ? '（已就绪）' : '（还没准备）'));
-    });
-    txt.innerHTML = '准备阶段 · 准备期间不计时，双方都准备好才开局。' + parts.join('　');
-
-    var mine = s.claimedSeat;
-    var seat = (mine != null && mine >= 0) ? ((s.players || [])[mine] || null) : null;
-    if (seat && seat.human) {
-      btn.hidden = false;
-      btn.disabled = !!ready[mine];
-      btn.textContent = ready[mine] ? '你已准备好' : '我准备好了';
-    } else {
-      // 这一席坐着的是自己派出去的 AI：准备与否由它自己报，人不代它点
-      btn.hidden = true;
-      if (seat) txt.innerHTML += '<br><span class="muted">这一席是你的 AI「' + esc(seat.name) + '」在坐，准没准备好由它自己决定，人不代它点。</span>';
-    }
-  }
-
-  /** 左栏「本局操作」：认输 / 悔棋 —— 只有本人坐的那一席可用；派 AI 的席位一律置灰并说明理由 */
+  /** 左栏「本局操作」：认输 / 悔棋 / 离座 —— 认输与悔棋只有本人坐的那一席可用；派 AI 的席位一律置灰并说明理由 */
   function renderOps(s) {
     var box = document.getElementById('gameOps');
     var resignBtn = document.getElementById('resignBtn');
     var undoBtn = document.getElementById('undoBtn');
+    var leaveBtn = document.getElementById('leaveBtn');
     var hint = document.getElementById('opsHint');
     if (!box || !resignBtn || !undoBtn || !hint) return;
 
@@ -1063,15 +1065,24 @@
     resignBtn.disabled = !isHuman || !playing;
     undoBtn.disabled = !isHuman || !playing || left <= 0;
     undoBtn.textContent = '悔棋 · 剩 ' + left;
+    // 离座：只有真人自己的席能用；电脑席（含替你代坐的）没意义
+    if (leaveBtn) {
+      leaveBtn.hidden = !isHuman;
+      leaveBtn.disabled = !isHuman;
+    }
 
     if (!isHuman) {
       resignBtn.title = '这一席是你派出的 AI「' + seat.name + '」在下，认输由它自己决定';
       undoBtn.title = '这一席是你派出的 AI「' + seat.name + '」在下，悔棋由它自己决定';
-      hint.textContent = '这一席是你派出的 AI「' + seat.name + '」在坐：认输、悔棋都由它自己决定，人不能代它操作。';
+      hint.textContent = '这一席是 AI「' + seat.name + '」在坐：认输、悔棋都由它自己决定，人不能代它操作。';
     } else if (s.phase === 'finished') {
       resignBtn.title = '这一局已经结束了';
       undoBtn.title = '这一局已经结束了';
-      hint.textContent = '这一局已经结束了，等清场后重新抢座。';
+      hint.textContent = '这一局已经结束了，' + (s.autoResetAt ? '过一会儿自动换新局。' : '等下一局开局。');
+    } else if (s.phase === 'restarting') {
+      resignBtn.title = '棋局正在重开';
+      undoBtn.title = '棋局正在重开';
+      hint.textContent = '棋局即将重开，重开后就能下。';
     } else if (!playing) {
       resignBtn.title = '开局后才能认输';
       undoBtn.title = '开局后才能悔棋';
@@ -1100,7 +1111,8 @@
   }
 
   function applyState(s) {
-    if (prevPhase && prevPhase !== 'waiting' && s.phase === 'waiting') {
+    // 换新一局（读秒重开）：清掉上一局的渲染缓存，免得动画/回放串场
+    if (prevPhase && prevPhase !== s.phase && s.phase === 'restarting') {
       renderedMsgKey = '';
       renderedMoveKey = '';
       coinBox.dataset.key = '';
@@ -1139,11 +1151,10 @@
     renderRematch(s);
     renderVoteModal(s);
     renderCaptured(s);
-    renderReady(s);
     renderOps(s);
+    renderRestart(s);
     tickClock();
     updateClaimBtn();
-    updateDemoBtn();
 
     var tl = document.getElementById('timeLimitText');
     if (tl && s.timeLimitMs) tl.textContent = Math.round(s.timeLimitMs / 1000) + ' 秒';
@@ -1180,22 +1191,6 @@
   }
 
   /* ---------------- 事件 ---------------- */
-
-  document.getElementById('readyBtn').addEventListener('click', function () {
-    fetch('/api/ready', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ client: myClient }),
-    }).then(function (r) {
-      return r.json().then(function (b) { return { status: r.status, body: b }; });
-    }).then(function (res) {
-      if (res.status !== 200 || !res.body.ok) {
-        flash((res.body && res.body.error) || '准备失败');
-        return;
-      }
-      flash(res.body.message || '已准备');
-    }).catch(function () { flash('请求发不出去'); });
-  });
 
   // 认输：二次确认后立刻结束当局
   document.getElementById('resignBtn').addEventListener('click', function () {
@@ -1236,6 +1231,26 @@
     }).catch(function () { flash('请求发不出去'); });
   });
 
+  // 离座：站起来，让内置电脑接这一席；棋局不中断，回来点「本人出战」就能接回
+  document.getElementById('leaveBtn').addEventListener('click', function () {
+    if (!window.confirm('站起来让内置电脑接你的席位？棋局不会中断；你回来点「本人出战」就能接回，不用重新读秒。')) return;
+    fetch('/api/leave', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client: myClient }),
+    }).then(function (r) {
+      return r.json().then(function (b) { return { status: r.status, body: b }; });
+    }).then(function (res) {
+      if (res.status !== 200 || !res.body.ok) {
+        flash((res.body && res.body.error) || '离座没成功');
+        return;
+      }
+      saveToken(null);
+      flash('你已离座，内置电脑接手；10 分钟内回来还能接回原席');
+      connectStream();
+    }).catch(function () { flash('请求发不出去'); });
+  });
+
   // 回放：点棋谱任意一手，棋盘就回到那一刻；可以上一步/下一步翻着看
   movesBox.addEventListener('click', function (e) {
     var el = e.target;
@@ -1255,20 +1270,11 @@
   });
   document.getElementById('replayLive').addEventListener('click', function () { exitReplay(); });
 
-  document.getElementById('demoBtn').addEventListener('click', function () {
-    var busy = state && (state.phase === 'playing' || state.phase === 'coin_toss' || state.phase === 'ready');
-    var ask = busy
-      ? '房间里已经有对局在进行。清空房间，改成两位内置电脑自动对弈？'
-      : '清空房间，让两位内置电脑自己下一盘给你看？（不需要接任何 AI）';
-    if (!window.confirm(ask)) return;
-    startDemo();
-  });
-
   document.getElementById('resetBtn').addEventListener('click', function () {
     var inGame = state.phase === 'playing' || state.phase === 'coin_toss';
     var ask = inGame
-      ? '对局正在进行。重开需要两位参与人都同意——你要发起请求吗？（你自己这一票会自动算同意）'
-      : '清空当前房间，让两位参与人重新入场？';
+      ? '对局正在进行。重开需要两位参与人都同意——你要发起请求吗？（你自己这一票会自动算同意；对面是内置电脑时直接重开）'
+      : '现在换一局新的？（席位不变，空位由内置电脑补上）';
     if (!window.confirm(ask)) return;
 
     fetch('/api/reset', {
@@ -1348,12 +1354,14 @@
     if (qt) saveToken(qt);
   } catch (e) { /* ignore */ }
 
+  // 只有"真人/接入的 AI"才占座；内置电脑占着的席位随时可以接手
   function seatsTaken() {
-    return ((state && state.players) || []).filter(Boolean).length;
+    return ((state && state.players) || []).filter(function (p) { return p && !p.auto; }).length;
   }
 
   function updateClaimBtn() {
     var full = seatsTaken() >= 2;
+    var myResume = (state && state.myResume) ? state.myResume : null;
     // 「我占了哪一席」：优先看浏览器标识，其次看手里的 token（换设备用 ?t= 接手的场景）
     var mine = null;
     if (state) {
@@ -1380,73 +1388,31 @@
       return;
     }
 
-    var finishedFull = full && state && state.phase === 'finished';
-
-    if (finishedFull) {
-      claimBtn.textContent = '对局结束 · 待清场';
+    if (full) {
+      claimBtn.textContent = '两席都有人了';
       claimBtn.disabled = true;
-      claimBtn.title = '结果还在公示，到点自动清场后就能重新抢座';
-    } else if (full) {
-      claimBtn.textContent = '席位已满 2/2';
-      claimBtn.disabled = true;
-      claimBtn.title = '两席已满，先「重开一局」才能再申请';
+      claimBtn.title = '两把椅子上都坐着人（或已接入的 AI），等有人离开就能接手';
+      humanBtn.textContent = '两席都有人了';
+      humanBtn.disabled = true;
+      humanBtn.title = '两把椅子上都坐着人（或已接入的 AI），等有人离开就能坐';
+    } else if (myResume) {
+      // 有一席的电脑正在替你代坐（10 分钟内有效）：点一下就能坐回去，不用读秒
+      humanBtn.textContent = '坐回你的座位 · ' + myResume.seat;
+      humanBtn.disabled = false;
+      humanBtn.title = '内置电脑「' + myResume.holder + '」正替你坐着，点一下就把座位接回来（棋局继续，不读秒）';
+      claimBtn.textContent = '派 AI 出战';
+      claimBtn.disabled = false;
+      claimBtn.title = '填上名字，拿一条专属链接发给你的 AI（接入前由内置电脑先替你打）';
     } else {
       claimBtn.textContent = '派 AI 出战';
       claimBtn.disabled = false;
-      claimBtn.title = '填上名字，拿一条专属链接发给你的 AI';
-    }
-
-    if (finishedFull) {
-      humanBtn.textContent = '对局结束 · 待清场';
-      humanBtn.disabled = true;
-      humanBtn.title = '结果还在公示，到点自动清场后就能入座';
-    } else if (full) {
-      humanBtn.textContent = '本人出战';
-      humanBtn.disabled = true;
-      humanBtn.title = '两席已满，先「重开一局」';
-    } else {
+      claimBtn.title = '填上名字，拿一条专属链接发给你的 AI（接入前由内置电脑先替你打）';
       humanBtn.textContent = '本人出战';
       humanBtn.disabled = false;
-      humanBtn.title = '自己坐一席，在页面上走子（对手可以是另一个人或 AI）';
-    }
-
-    updateDemoBtn();
-  }
-
-  /* ---------------- 自动对弈：不接任何 AI，服务端自己下 ---------------- */
-
-  function updateDemoBtn() {
-    var demoBtn = document.getElementById('demoBtn');
-    if (!demoBtn || !state) return;
-    var running = !!state.demo && (state.phase === 'playing' || state.phase === 'coin_toss');
-    if (running) {
-      demoBtn.textContent = '自动对弈中';
-      demoBtn.disabled = true;
-      demoBtn.title = '两位内置电脑正在自己下（服务端驱动）。想插手就先「重开一局」';
-      return;
-    }
-    demoBtn.textContent = '自动对弈';
-    if (state.phase === 'playing' || state.phase === 'coin_toss' || state.phase === 'ready') {
-      demoBtn.disabled = true;
-      demoBtn.title = '已经有对局在进行，先「重开一局」再来自动对弈';
-    } else {
-      demoBtn.disabled = false;
-      demoBtn.title = '不用接任何 AI：清空房间，两位内置电脑由服务端自己下给你看';
+      humanBtn.title = '自己坐一席（内置电脑让位），读秒 5 秒后重开';
     }
   }
 
-  function startDemo() {
-    fetch('/api/demo', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ confirm: true }),
-    }).then(function (r) {
-      return r.json().then(function (b) { return { status: r.status, body: b }; });
-    }).then(function (res) {
-      if (res.status !== 200) { flash((res.body && res.body.error) || '自动对弈没能开始'); return; }
-      flash(res.body.message || '自动对弈已开始');
-    }).catch(function () {});
-  }
 
   function openClaim(mode) {
     claimMode = mode === 'human' ? 'human' : 'ai';
@@ -1612,7 +1578,26 @@
   }
 
   claimBtn.addEventListener('click', function () { openClaim('ai'); });
-  humanBtn.addEventListener('click', function () { openClaim('human'); });
+  humanBtn.addEventListener('click', function () {
+    // 有一席的电脑正在替你代坐：直接坐回去，不弹名字、不读秒
+    var back = state && state.myResume ? state.myResume : null;
+    if (back) {
+      fetch('/api/resume', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client: myClient }),
+      }).then(function (r) {
+        return r.json().then(function (b) { return { status: r.status, body: b }; });
+      }).then(function (res) {
+        if (res.status !== 200 || !res.body.ok) { flash((res.body && res.body.error) || '接回座位没成功'); return; }
+        if (res.body.token) saveToken(res.body.token);
+        flash(res.body.message || '已坐回原席，棋局继续');
+        connectStream();
+      }).catch(function () { flash('请求发不出去'); });
+      return;
+    }
+    openClaim('human');
+  });
   document.getElementById('claimClose').addEventListener('click', closeClaim);
   claimMask.addEventListener('click', function (e) { if (e.target === claimMask) closeClaim(); });
   claimSubmitBtn.addEventListener('click', submitClaim);
@@ -1741,23 +1726,6 @@
   window.addEventListener('resize', onViewportChange);
   window.addEventListener('orientationchange', onViewportChange);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', onViewportChange);
-
-  // 自动对弈直通（?demo=1）：房间还空着就直接开一盘内置电脑的棋，不用点按钮
-  if (/[?&]demo=1/.test(window.location.search)) {
-    fetch('/api/state' + querySuffix())
-      .then(function (r) { return r.json(); })
-      .then(function (s) {
-        if (s.demo) return;
-        if (s.phase !== 'waiting') { flash('房间里已经有对局了，先重开一局再自动对弈'); return; }
-        return fetch('/api/demo', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ confirm: true }),
-        }).then(function (r) { return r.json(); })
-          .then(function (b) { if (b && b.ok) flash('自动对弈已开始：两位内置电脑自己下，不用接任何 AI'); });
-      })
-      .catch(function () { /* 忽略：拿不到状态就当没这回事 */ });
-  }
 
   // 静态快照模式（?still=1）：只取一次状态、不建长连接，便于截图与调试
   if (/[?&]still=1/.test(window.location.search)) {

@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-rem 不接任何 AI：服务端自带引擎把两个席位都下起来，只需要 node server.js 一个进程。
+rem 不接任何 AI：空着的席位永远有内置电脑在打，开页面就能看（0 人 = 电脑一 vs 电脑二）。
 rem Node.js 18+ required. Default: "node" from PATH.
 rem Override with NODE_EXE if your node.exe is not in PATH.
 set "NODE=node"
@@ -14,8 +14,8 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-echo Launching server + built-in auto play...
+echo Launching arena (built-in computers take every empty seat)...
 start "Xiangqi Server" cmd /k ""%NODE%" server.js"
 timeout /t 3 >nul
-start "" "http://localhost:8080/?demo=1"
+start "" "http://localhost:8080/"
 exit

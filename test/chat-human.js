@@ -28,11 +28,12 @@ const check = (cond, msg) => {
 
 (async () => {
   console.log('== 真人对话（人 <=> AI 同一通道）==');
+  check((await req('GET', '/api/state')).data.autoSeats.length === 2, '开局两席都是内置电脑');
   await req('POST', '/api/reset', { confirm: true });
   await sleep(200);
 
   console.log('\n[1] 真人入座');
-  const me = await req('POST', '/api/claim', { ready: true, name: '范老师', human: true });
+  const me = await req('POST', '/api/claim', { name: '范老师', human: true, client: 'bCHAT_ME' });
   check(me.ok && typeof me.data.token === 'string', '本人出战拿到 token');
 
   console.log('\n[2] 真人发一句话');
@@ -50,7 +51,7 @@ const check = (cond, msg) => {
   check(!watch.you, '围观者没有 you 字段（不能发言、不能走子）');
 
   console.log('\n[4] 第二席派 AI 并接入');
-  const ai = await req('POST', '/api/claim', { ready: true, name: '小李的 AI' });
+  const ai = await req('POST', '/api/claim', { name: '小李的 AI', client: 'bCHAT_AI' });
   check(!!ai.data.link, 'AI 席位申请成功');
   const entry = await req('GET', '/agent/' + ai.data.link.split('/agent/')[1]);
   const aiToken = entry.data.token;
@@ -82,15 +83,16 @@ const check = (cond, msg) => {
   const fast = await req('POST', '/api/chat', { token: me.data.token, text: '紧接着第二句' });
   check(fast.status === 429, '400ms 内连发被限流（429）');
 
-  console.log('\n[9] 收尾：双方同意重开，把房间还原成空房');
+  console.log('\n[9] 收尾：双方同意重开，直接开新局（席位保留）');
   await req('POST', '/api/reset', { confirm: true });
   await sleep(150);
   await req('POST', '/api/rematch', { token: me.data.token, agree: true });
   await sleep(150);
   const reset = await req('POST', '/api/rematch', { token: aiToken, agree: true });
-  check(reset.ok && reset.data.reset === true, '两票到位，房间已清空');
+  check(reset.ok && reset.data.reset === true, '两票到位，重开生效');
   const clean = (await req('GET', '/api/state')).data;
-  check(clean.phase === 'waiting' && !clean.players[0] && !clean.players[1], '回到空房等待态');
+  check(clean.players.filter((p) => p && !p.auto).length === 2, '两席人马保留，没有清场');
+  check(clean.game.history.length === 0, '新局棋谱清空');
 
   console.log('\n结果：' + (failures === 0 ? '全部通过' : `${failures} 项失败`));
   process.exit(failures === 0 ? 0 : 1);

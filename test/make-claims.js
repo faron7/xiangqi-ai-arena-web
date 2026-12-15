@@ -13,8 +13,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   await post('/api/reset', { confirm: true });
   await sleep(250);
-  const a = await post('/api/claim', { ready: true, name: '老张' });
-  const b = await post('/api/claim', { ready: true, name: '小李' });
+  const a = await post('/api/claim', { name: '老张' });
+  const b = await post('/api/claim', { name: '小李' });
   if (!a.ok || !b.ok) {
     console.error('claim failed', a, b);
     process.exit(1);

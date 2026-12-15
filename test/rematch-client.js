@@ -25,11 +25,16 @@ const post = (p, o) => api(p, {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function setupMatch(bClient) {
-  const a = await post('/api/claim', { ready: true, name: '甲的 AI', client: 'clientA' });
-  const b = await post('/api/claim', { ready: true, name: '乙', human: true, client: bClient });
+  const a = await post('/api/claim', { name: '甲的 AI', client: 'clientA' });
+  const b = await post('/api/claim', { name: '乙', human: true, client: bClient });
   const key = String(a.body.link).split('/agent/')[1];
   const agent = await api('/agent/' + key, { headers: { Accept: 'application/json' } });
-  await sleep(3400);   // 等 3 秒定先手动画结束，进入 playing
+  // 有人坐下后会读秒重开：等它开到 playing
+  for (let i = 0; i < 60; i++) {
+    const st = await api('/api/state');
+    if (st.body.phase === 'playing') break;
+    await sleep(200);
+  }
   return { a, b, agent };
 }
 
@@ -37,9 +42,9 @@ async function main() {
   console.log('=== 重开一局由参与人在网页上确认 ===\n');
 
   await post('/api/reset', { confirm: true });
-  await sleep(1200);
+  await sleep(400);
   let s = await api('/api/state');
-  if (s.body.phase !== 'waiting') { console.log('房间不是空的，先重启服务'); process.exit(1); }
+  if (!(s.body.autoSeats || []).length) { console.log('房间不是刚启动的样子，先重启服务'); process.exit(1); }
 
   // 一、从「浏览器 A 派 AI」这一侧发起
   const m1 = await setupMatch('clientB');
@@ -55,11 +60,12 @@ async function main() {
 
   const v1 = await post('/api/rematch', { client: 'clientB', agree: true });
   check('对手在网页上点同意：直接重开', v1.body.reset === true, JSON.stringify(v1.body));
+  await sleep(300);
   s = await api('/api/state');
-  check('房间已清空', s.body.phase === 'waiting' && !(s.body.players || []).some(Boolean), s.body.phase);
+  check('重开后两席还是同样的人在座', (s.body.players || []).filter((p) => p && !p.auto).length === 2, JSON.stringify((s.body.players || []).map((p) => p && p.name)));
+  check('重开后棋谱清空', s.body.game && s.body.game.history.length === 0, s.body.game && s.body.game.history.length);
 
-  // 二、一票否决
-  const m2 = await setupMatch('clientB');
+  // 二、一票否决（席位保留，直接沿用上一盘那两位）
   const r2 = await post('/api/reset', { confirm: true, client: 'clientA' });
   check('第二次发起：请求已挂起', r2.body.pending === true, JSON.stringify(r2.body));
   const v2 = await post('/api/rematch', { client: 'clientB', agree: false });
@@ -75,14 +81,14 @@ async function main() {
   // 四、AI 用 token 投票仍然可用（脚本 bot 的兼容路径）
   const r4 = await post('/api/reset', { confirm: true, client: 'clientA' });
   check('重新发起', r4.body.pending === true, JSON.stringify(r4.body));
-  const v4 = await post('/api/rematch', { token: m2.agent.body.token, agree: true });
+  const v4 = await post('/api/rematch', { token: m1.agent.body.token, agree: true });
   check('AI 用 token 同意也能算一票', v4.body.ok === true, JSON.stringify(v4.body));
   const v5 = await post('/api/rematch', { client: 'clientB', agree: true });
   check('加上人在网页上的那一票：重开', v5.body.reset === true, JSON.stringify(v5.body));
 
   await sleep(300);
   s = await api('/api/state');
-  check('最后房间是空的', s.body.phase === 'waiting' && !(s.body.players || []).some(Boolean), s.body.phase);
+  check('最后一次重开后仍是同样两席', (s.body.players || []).filter((p) => p && !p.auto).length === 2, s.body.phase);
 
   console.log(`\n结果：${fail ? '失败 ' + fail + ' 项 / ' : '全部通过 / '}共 ${pass + fail} 项（通过 ${pass}）`);
   process.exit(fail ? 1 : 0);

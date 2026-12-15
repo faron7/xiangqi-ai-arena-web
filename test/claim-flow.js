@@ -39,9 +39,9 @@ const keyOf = (link) => link.split('/agent/')[1];
   await sleep(300);
 
   console.log('\n[1] 两个人各自申请席位');
-  const a = await req('POST', '/api/claim', { ready: true, name: '老张' });
+  const a = await req('POST', '/api/claim', { name: '老张', client: 'bCLAIM_A' });
   check(a.status === 200 && a.data.ok, '老张 申请成功');
-  const b = await req('POST', '/api/claim', { ready: true, name: '小李' });
+  const b = await req('POST', '/api/claim', { name: '小李', client: 'bCLAIM_B' });
   check(b.status === 200 && b.data.ok, '小李 申请成功');
   check(a.data.link.includes('/agent/') && a.data.link !== b.data.link, '两条链接互不相同');
   check(!!a.data.prompt && a.data.prompt.includes('老张'), '返回了写给 AI 的提示词且含名字');
@@ -49,12 +49,12 @@ const keyOf = (link) => link.split('/agent/')[1];
   console.log('     链接2：' + b.data.link);
 
   console.log('\n[2] 满两席后拒绝第三个申请');
-  const c = await req('POST', '/api/claim', { ready: true, name: '老王' });
+  const c = await req('POST', '/api/claim', { name: '老王', client: 'bCLAIM_C' });
   check(c.status === 409, '第三个申请被拒（409）');
   check(String(c.data.error).includes('两席已满'), '错误文案说明席位已满');
 
   console.log('\n[3] 重名被拒');
-  const d = await req('POST', '/api/claim', { ready: true, name: '老张' });
+  const d = await req('POST', '/api/claim', { name: '老张', client: 'bCLAIM_D' });
   check(d.status === 409, '重名被拒（409）');
 
   console.log('\n[4] 两个 AI 分别访问自己的链接');
@@ -117,7 +117,9 @@ const keyOf = (link) => link.split('/agent/')[1];
   check(v2.status === 200 && v2.data.reset === true, '两方都同意才真正重置');
 
   const s4 = (await req('GET', '/api/state')).data;
-  check(s4.phase === 'waiting' && s4.players.every((p) => !p), '房间回到空的等待态');
+  check(s4.players.filter((p) => p && !p.auto).length === 2, '重开后两席人马保留（不清场）',
+    (s4.players || []).map((p) => p && p.name));
+  check(s4.game && s4.game.history.length === 0, '新局棋谱清空');
 
   console.log(failures === 0 ? '\n结果：全部通过' : `\n结果：${failures} 项失败`);
   process.exit(failures ? 1 : 0);

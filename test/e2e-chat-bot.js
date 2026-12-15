@@ -55,9 +55,9 @@ const check = (cond, msg) => {
   }
   check(up, '独立实例已启动');
 
-  const me = await req('POST', '/api/claim', { ready: true, name: '范老师', human: true });
+  const me = await req('POST', '/api/claim', { name: '范老师', human: true });
   check(me.ok, '真人入座');
-  const ai = await req('POST', '/api/claim', { ready: true, name: '青松的 AI' });
+  const ai = await req('POST', '/api/claim', { name: '青松的 AI' });
   check(ai.ok && !!ai.data.link, 'AI 席位申请成功');
 
   console.log('\n[1] 起一个演示 bot 走链接接入');

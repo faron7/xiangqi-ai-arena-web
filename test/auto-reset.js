@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * 对局结束后自动清场、重新开放抢座
+ * 对局结束后自动开下一局（席位与聊天保留，只换棋盘）
  * 跑法：node test/auto-reset.js
  * 自己起一台 8082 的独立实例（AUTO_RESET_MS 调到 1.2 秒，不用等 20 秒）。
  */
@@ -29,20 +29,27 @@ async function req(method, p, body, token) {
 }
 
 const state = (token) => req('GET', '/api/state', null, token).then((r) => r.data);
-const seatCount = (s) => ((s && s.players) || []).filter(Boolean).length;
+const humans = (s) => ((s && s.players) || []).filter((p) => p && !p.auto);
 
 let failures = 0;
-const check = (cond, msg) => {
+const check = (cond, msg, extra) => {
   if (cond) console.log('  PASS ' + msg);
-  else { failures++; console.log('  FAIL ' + msg); }
+  else { failures++; console.log('  FAIL ' + msg + (extra ? '  → ' + JSON.stringify(extra) : '')); }
 };
 
 (async () => {
-  console.log(`== 结束后自动清场、重新抢座（独立实例 ${PORT}，停留 ${RESET_MS}ms）==`);
+  console.log(`== 结束后自动开下一局（独立实例 ${PORT}，停留 ${RESET_MS}ms）==`);
 
   const srv = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(PORT), AUTO_RESET_MS: String(RESET_MS) },
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      AUTO_RESET_MS: String(RESET_MS),
+      RESTART_DELAY_MS: '300',
+      DEMO_MOVE_MS: '400',
+      DEMO_MOVE_JITTER: '0',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let srvLog = '';
@@ -58,29 +65,29 @@ const check = (cond, msg) => {
       await sleep(150);
     }
 
+    console.log('\n[1] 新实例：两席已经是电脑，直接开局');
     let s = await state();
-    check(s.phase === 'waiting', '新实例从 waiting 开始');
-    check(!s.autoResetAt, '还没对局时 autoResetAt = 0');
+    check(s.autoSeats.length === 2, '两席都是电脑', s.autoSeats);
+    check(['coin_toss', 'playing'].includes(s.phase), '已经在开局流程里：' + s.phase);
+    check(!s.autoResetAt, '还没结束时 autoResetAt = 0');
 
-    // 两位入场即就绪 → 直接随机定先手开局
-    const a = await req('POST', '/api/join', { name: '甲', ready: true });
-    const b = await req('POST', '/api/join', { name: '乙', ready: true });
-    check(a.status === 200 && b.status === 200, '两人入场成功');
+    console.log('\n[2] 两人坐下：读秒后开局');
+    const a = await req('POST', '/api/claim', { name: '甲', human: true, client: 'bAR1' });
+    const b = await req('POST', '/api/claim', { name: '乙', human: true, client: 'bAR2' });
+    check(a.status === 200 && b.status === 200, '两人坐下成功');
     const ta = a.data.token, tb = b.data.token;
 
     let playing = null;
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 60; i++) {
       const st = await state();
       if (st.phase === 'playing') { playing = st; break; }
       await sleep(200);
     }
-    check(!!playing, '双方就绪后进入 playing');
+    check(!!playing, '读秒结束后进入 playing');
 
+    console.log('\n[3] 认输 → finished，带上公示时间点');
     const sa = await state(ta);
-    const redIsA = sa.you && sa.you.color === 'red';
-    const redTok = redIsA ? ta : tb;
-
-    // 认输 → finished，并带上自动清场时间点
+    const redTok = sa.you && sa.you.color === 'red' ? ta : tb;
     const r = await req('POST', '/api/resign', { token: redTok });
     check(r.status === 200, '认输请求被接受');
 
@@ -89,58 +96,39 @@ const check = (cond, msg) => {
     check(!!fin.result && !!fin.result.reason, '结果里有裁决理由');
     check(typeof fin.autoResetAt === 'number' && fin.autoResetAt > 0, '结束快照带 autoResetAt（页面据它倒计时）');
     const gap = fin.autoResetAt - Date.now();
-    check(gap > 0 && gap <= RESET_MS + 1500, 'autoResetAt ≈ 现在 + 停留时间');
+    check(gap > 0 && gap <= RESET_MS + 1500, 'autoResetAt ≈ 现在 + 公示时间');
+    const msgsBefore = fin.messages.length;
 
-    // 停留期内：席位还在，新人不能抢（这是"让观众看完结果"的窗口）
-    const during = await req('POST', '/api/join', { name: '丙' });
-    check(during.status === 409, '停留期内第三位入场仍被拒');
+    console.log('\n[4] 公示期内不能再走子');
+    const during = await req('POST', '/api/move', { token: redTok, move: 'h2e2', moveNumber: 1 });
+    check(during.status === 409, '结束态走子被拒（409）');
 
-    // 等过停留时间
+    console.log('\n[5] 到点自动开下一局：席位和聊天都留着，只换棋盘');
     await sleep(RESET_MS + 900);
     const after = await state();
-    check(after.phase === 'waiting', '到点自动回到 waiting');
-    check(seatCount(after) === 0, '两个席位都已释放');
-    check(!after.game && !after.result, '上一局的棋盘与结果已清空');
+    check(after.phase !== 'finished', '不再是结束态：' + after.phase);
+    check(after.players.filter((p) => p && !p.auto).length === 2, '两席人马还在（没有清场）',
+      after.players.map((p) => p && p.name));
+    check(after.game && after.game.history.length === 0, '棋盘已重置（0 手）');
+    check(!after.result, '上一局结果已清空');
     check(!after.autoResetAt, '倒计时字段复位为 0');
+    check(after.messages.length >= msgsBefore, '聊天记录保留：' + after.messages.length);
 
-    // 现在谁都能重新抢座
-    const c = await req('POST', '/api/join', { name: '丙' });
-    check(c.status === 200 && c.data.seat != null, '自动清场后第三位能正常抢座');
-    const st2 = await state();
-    check(st2.phase === 'waiting' && seatCount(st2) === 1, '抢座后回到「等人」状态');
+    console.log('\n[6] 新局里席位不变，还是原来那两位');
+    const names1 = humans(after).map((p) => p.name).join(',');
+    check(names1.split(',').sort().join(',') === '乙,甲', '两席还是甲、乙：' + names1);
+    const st2 = await state(ta);
+    check(st2.you && st2.you.seat != null, '甲带 token 仍认得自己的席');
+    check(st2.undoLeft === 3, '新局悔棋额度回到 3 次');
 
-    // 第二局：补一位、各自就绪、再打一局，验证结束后同样自动清场
-    const d = await req('POST', '/api/join', { name: '丁' });   // 不带 ready，得自己报
-    check(d.status === 200, '第二位补进来');
-    const st3 = await state();
-    check(st3.phase === 'ready', '两席到齐后是 ready，不是直接开局');
-    const ready1 = await req('POST', '/api/ready', { token: c.data.token });
-    check(ready1.status === 200, '丙报准备');
-    const st4 = await state();
-    check(st4.phase === 'ready', '只有一方就绪时仍停在 ready');
-    const ready2 = await req('POST', '/api/ready', { token: d.data.token });
-    check(ready2.status === 200, '丁报准备');
-
-    let playing2 = null;
-    for (let i = 0; i < 30; i++) {
-      const st = await state();
-      if (st.phase === 'playing') { playing2 = st; break; }
-      await sleep(200);
-    }
-    check(!!playing2, '第二局正常开局');
-
-    await req('POST', '/api/resign', { token: c.data.token });
-    const f2 = await state();
-    check(f2.phase === 'finished', '第二局结束同样进入 finished');
-    await sleep(RESET_MS + 900);
-    const a2 = await state();
-    check(a2.phase === 'waiting' && seatCount(a2) === 0, '第二局结束后同样自动清场');
-
-    console.log(failures === 0 ? '\n全部通过（0 FAIL）' : `\n${failures} FAIL`);
+    console.log('\n[7] 第三个人想坐：两席满，被拒');
+    const c = await req('POST', '/api/claim', { name: '丙', human: true, client: 'bAR3' });
+    check(c.status === 409, '两席满时第三个人坐不进来');
   } finally {
     srv.kill();
     await sleep(200);
     if (failures) console.log('\n--- 服务端日志 ---\n' + srvLog.slice(-1500));
   }
+  console.log(failures === 0 ? '\n全部通过（0 FAIL）' : `\n${failures} FAIL`);
   process.exit(failures ? 1 : 0);
 })();

@@ -1,11 +1,11 @@
 'use strict';
 
 /*
- * 「本人席位专属操作」测试：认输 / 悔棋 / 我准备好了
- *   1) 网页上真人坐的那一席：可以点准备、可以认输、可以悔棋（每局 3 次，全局额度）
- *   2) 派出去的 AI 坐的那一席：人不能替它准备 / 认输 / 悔棋（403）
+ * 「本人席位专属操作」测试：认输 / 悔棋
+ *   1) 网页上真人坐的那一席：可以认输、可以悔棋（每局 3 次，全局额度）
+ *   2) 派出去的 AI / 内置电脑坐的那一席：人不能替它认输 / 悔棋（403）
  *   3) 观战者：认输 / 悔棋一律 403
- * 跑法：node test/human-ops.js （需要 8080 服务）
+ * 跑法：node test/human-ops.js （需要 8080 服务，RESTART_DELAY_MS 应当很小）
  */
 
 const BASE = process.env.BASE || 'http://localhost:8080';
@@ -30,9 +30,12 @@ const check = (cond, msg) => {
 };
 
 (async () => {
-  console.log('== 本人席位专属操作（认输 / 悔棋 / 准备）==');
+  console.log('== 本人席位专属操作（认输 / 悔棋）==');
   const CL_H = 'bOPS_HUMAN';
   const CL_A = 'bOPS_AI';
+
+  const boot = await req('GET', '/api/state');
+  check(boot.data.autoSeats && boot.data.autoSeats.length === 2, '刚启动时两席都是内置电脑');
 
   await req('POST', '/api/reset', { confirm: true });
   await sleep(200);
@@ -47,31 +50,25 @@ const check = (cond, msg) => {
 
   console.log('\n[1] 一真人 + 一个派出去的 AI');
   const h = await req('POST', '/api/claim', { name: '范老师', human: true, client: CL_H });
-  check(h.ok && h.data.ok, '本人出战成功（网页席位，不带 ready，得自己点）');
+  check(h.ok && h.data.ok, '本人出战成功');
+  check(/已坐下/.test(h.data.message || ''), '落座文案：' + h.data.message);
   const a = await req('POST', '/api/claim', { name: '小李的 AI', client: CL_A });
   check(!!a.data.link, '派 AI 出战，拿到专属链接');
   const entry = await req('GET', '/agent/' + a.data.link.split('/agent/')[1]);
   check(!!entry.data.token, 'AI 访问链接后接入');
   const aiToken = entry.data.token;
   const st0 = await refresh();
-  check(st0.phase === 'ready', '两席到齐进入准备阶段');
+  check(st0.phase === 'restarting' || st0.phase === 'playing', 'AI 接入后进入读秒或已经开局：' + st0.phase);
 
-  console.log('\n[2] AI 席位：网页不能代它准备 / 认输 / 悔棋');
-  const aiReadyByBrowser = await req('POST', '/api/ready', { client: CL_A });
-  check(aiReadyByBrowser.status === 403, '网页替 AI 点准备被拒（403）');
-  check(/AI/.test(aiReadyByBrowser.data.error || ''), '提示这是 AI 的席位，由它自己决定');
+  console.log('\n[2] AI 席位：网页不能代它认输 / 悔棋');
   const aiResignByBrowser = await req('POST', '/api/resign', { client: CL_A });
   check(aiResignByBrowser.status === 403, '网页替 AI 认输被拒（403）');
   const aiUndoByBrowser = await req('POST', '/api/undo', { client: CL_A });
   check(aiUndoByBrowser.status === 403, '网页替 AI 悔棋被拒（403）');
 
-  console.log('\n[3] 各自的准备通道都是通的');
-  const aiReadySelf = await req('POST', '/api/ready', { token: aiToken });
-  check(aiReadySelf.ok && aiReadySelf.data.ok, 'AI 用自己的 token 报准备成功');
-  const hReady = await req('POST', '/api/ready', { client: CL_H });
-  check(hReady.ok && hReady.data.ok, '真人点「我准备好了」成功');
+  console.log('\n[3] 读秒到点自动开局');
   const st1 = await waitPhase('playing');
-  check(st1.phase === 'playing', '两边都准备好后开局');
+  check(st1.phase === 'playing', '读完秒后开局');
   check(st1.you && st1.you.human === true, '状态里能认出这一席是本人（you.human=true）');
   check(st1.undoLeft === 3, '开局悔棋额度是 3 次');
 

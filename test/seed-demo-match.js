@@ -20,10 +20,10 @@ async function req(method, p, body, token) {
 }
 
 (async () => {
-  const human = await req('POST', '/api/claim', { ready: true, name: '范老师', human: true });
+  const human = await req('POST', '/api/claim', { name: '范老师', human: true });
   if (!human.data.ok) { console.error('真人入座失败：' + human.data.error); process.exit(1); }
 
-  const ai = await req('POST', '/api/claim', { ready: true, name: '小李的 AI' });
+  const ai = await req('POST', '/api/claim', { name: '小李的 AI' });
   if (!ai.data.ok) { console.error('AI 席位申请失败：' + ai.data.error); process.exit(1); }
 
   const entry = await req('GET', '/agent/' + ai.data.link.split('/agent/')[1]);

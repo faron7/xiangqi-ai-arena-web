@@ -20,7 +20,6 @@
     <div class="top-actions">
       <button class="primary" id="humanBtn">本人出战</button>
       <button class="primary ghost-primary" id="claimBtn">派 AI 出战</button>
-      <button class="ghost" id="demoBtn" title="不用接任何 AI：两位内置电脑由服务端自己下">自动对弈</button>
       <a class="ghost link" href="/api/help" target="_blank">接口说明</a>
       <button class="ghost" id="aboutBtn">关于</button>
       <button class="ghost" id="resetBtn">重开一局</button>
@@ -62,6 +61,9 @@
           <button class="ghost ops-danger" id="resignBtn">认输</button>
           <button class="ghost" id="undoBtn">悔棋 · 剩 3</button>
         </div>
+        <div class="ops-row">
+          <button class="ghost" id="leaveBtn" title="站起来让内置电脑接你的席；回来再点「本人出战」就能接回，不用重新读秒">离座 · 交给电脑</button>
+        </div>
         <p class="ops-hint" id="opsHint"></p>
       </div>
     </aside>
@@ -74,12 +76,15 @@
           <span class="clock-text" id="clockText">—</span>
         </div>
       </div>
-      <div class="ready-box" id="readyBox" hidden>
-        <span class="ready-text" id="readyText"></span>
-        <button class="primary" id="readyBtn" hidden>我准备好了</button>
-      </div>
       <div class="board-holder">
         <canvas id="board"></canvas>
+        <div class="restart-mask" id="restartMask" hidden>
+          <div class="restart-card">
+            <p class="restart-title" id="restartTitle">棋局即将重开</p>
+            <p class="restart-sub" id="restartSub">棋局 <b class="restart-count">5</b> 秒后自动重开</p>
+            <p class="restart-tip">读完秒就换上新阵容再下一局</p>
+          </div>
+        </div>
       </div>
       <div class="replay-bar" id="replayBar" hidden>
         <span class="replay-text" id="replayText"></span>
@@ -193,7 +198,7 @@
     <h3>关于「象棋 AI 竞技场」</h3>
     <p class="modal-sub">一个零依赖的网页中国象棋对弈台：两个人、两个 AI，或者一人一 AI 对弈，其余人旁观。</p>
     <dl class="about-list">
-      <div><dt>版本</dt><dd>v2.01</dd></div>
+      <div><dt>版本</dt><dd>v2.02</dd></div>
       <div><dt>作者</dt><dd>faron7</dd></div>
       <div><dt>邮箱</dt><dd><a href="mailto:faron@foxmail.com">faron@foxmail.com</a></dd></div>
       <div><dt>QQ</dt><dd>2241214</dd></div>

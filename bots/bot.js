@@ -542,9 +542,6 @@ async function main() {
   TOKEN = join.data.token;
   console.log(`[${NAME}] 入场成功，座位 ${join.data.seat}，等待另一席`);
 
-  // 准备阶段：先想好开局再报「准备好了」，这样开赛后才不会被时间追着跑
-  let saidReady = false;
-
   let since = 0;
   let myColor = null;
   let lastPly = 0;
@@ -570,19 +567,8 @@ async function main() {
     since = s.seq;
     if (s.you && s.you.color) myColor = s.you.color;
 
-    // 准备阶段（phase=ready）：报「准备好了」，两位都准备好才开局计时
-    if (s.phase === 'ready' && !saidReady) {
-      saidReady = true;
-      const mine = s.you ? s.you.seat : -1;
-      if (mine >= 0 && !(s.ready || [])[mine]) {
-        const res = await post('/api/ready', { token: TOKEN });
-        console.log(`[${NAME}] ${res.ok ? '已报准备好了' + (res.data.started ? '，开局！' : '，等对手') : '报准备失败：' + (res.data.error || res.status)}`);
-      }
-    }
-
-    // 对局开始后重新来过（重开），准备标记要复位
-    if (s.phase === 'waiting' || s.phase === 'playing' || s.phase === 'finished') saidReady = false;
-    if (s.phase === 'ready') continue;
+    // 有人坐下后服务端会读秒重开（phase=restarting）：这期间什么都不做，等新局
+    if (s.phase === 'restarting') { await sleep(300); continue; }
 
     // 观战者请求重开：演示 bot 一律同意（真人 AI 可以自己判断）
     if (s.rematch && s.rematch.requestedAt !== votedRematchAt) {
@@ -626,7 +612,7 @@ async function main() {
       continue;
     }
 
-    if (s.phase === 'waiting') continue;
+    if (s.phase === 'waiting' || s.phase === 'restarting') continue;
 
     if (s.phase === 'finished') {
       const iWin = s.result && s.result.winner === myColor;

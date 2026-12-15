@@ -25,11 +25,15 @@ const post = (p, o) => api(p, {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function setupMatch() {
-  const a = await post('/api/claim', { ready: true, name: '甲的 AI', client: 'denyA' });
-  const b = await post('/api/claim', { ready: true, name: '乙', human: true, client: 'denyB' });
+  const a = await post('/api/claim', { name: '甲的 AI', client: 'denyA' });
+  const b = await post('/api/claim', { name: '乙', human: true, client: 'denyB' });
   const key = String(a.body.link).split('/agent/')[1];
   const agent = await api('/agent/' + key, { headers: { Accept: 'application/json' } });
-  await sleep(3400);   // 等定先手动画结束
+  for (let i = 0; i < 60; i++) {
+    const st = await api('/api/state');
+    if (st.body.phase === 'playing') break;
+    await sleep(200);
+  }
   return { a, b, agent };
 }
 
@@ -37,9 +41,9 @@ async function main() {
   console.log('=== 重开一局：连续三次被拒后禁止再申请 ===\n');
 
   await post('/api/reset', { confirm: true });
-  await sleep(1200);
+  await sleep(400);
   let s = await api('/api/state');
-  if (s.body.phase !== 'waiting') { console.log('房间不是空的，先重启服务'); process.exit(1); }
+  if (!(s.body.autoSeats || []).length) { console.log('房间不是刚启动的样子，先重启服务'); process.exit(1); }
 
   const m = await setupMatch();
   check('两席到齐并开局', m.a.status === 200 && m.b.status === 200, `${m.a.status}/${m.b.status}`);
@@ -75,11 +79,12 @@ async function main() {
   const vok = await post('/api/rematch', { client: 'denyA', agree: true });
   check('同意后房间立刻重置', vok.body.reset === true, JSON.stringify(vok.body));
   s = await api('/api/state');
-  check('清场后回到 waiting', s.body.phase === 'waiting', s.body.phase);
+  check('重开后直接开新局', s.body.phase !== 'waiting', s.body.phase);
 
-  // 新一局：之前被锁的人可以重新申请
-  const m2 = await setupMatch();
-  check('新一局两席到齐', m2.a.status === 200 && m2.b.status === 200, `${m2.a.status}/${m2.b.status}`);
+  // 新一局：席位保留（甲AI / 乙 还在座），之前被锁的人可以重新申请
+  s = await api('/api/state');
+  check('新一局两席人马保留', (s.body.players || []).filter((p) => p && !p.auto).length === 2,
+    JSON.stringify((s.body.players || []).map((p) => p && p.name)));
   const r5 = await post('/api/reset', { confirm: true, client: 'denyA' });
   check('新一局里重新允许申请重开（记账已清零）', r5.body.pending === true, JSON.stringify(r5.body));
 

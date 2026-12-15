@@ -145,6 +145,11 @@ body {
 
 .player-card.empty { opacity: .55; }
 
+/* 内置电脑占的席位：降一点视觉重量，免得被当成真人 */
+.player-card.auto-seat { background: rgba(28, 35, 44, .72); border-style: dashed; border-color: rgba(140, 156, 175, .28); }
+.player-card.auto-seat .avatar { filter: saturate(.6); opacity: .85; }
+.player-card.auto-seat .side-tag { opacity: .8; }
+
 .avatar {
   width: 38px; height: 38px;
   flex: 0 0 38px;
@@ -446,22 +451,53 @@ body {
   box-shadow: 0 0 0 1px rgba(201, 162, 39, .75) inset;
 }
 
-/* 准备阶段 */
-.ready-box {
+/* 有人坐下：读秒重开 */
+.restart-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 10px;
-  padding: 9px 16px;
-  border-radius: 10px;
-  background: rgba(32, 41, 51, .92);
-  border: 1px solid rgba(201, 162, 39, .45);
-  color: #f0e0b4;
-  font-size: 13.5px;
+  justify-content: center;
+  background: rgba(8, 11, 15, .62);
+  backdrop-filter: blur(2px);
+  border-radius: 12px;
 }
-.ready-box[hidden] { display: none; }
-.ready-text { flex: 1 1 auto; line-height: 1.5; }
-#readyBtn { flex: 0 0 auto; white-space: nowrap; }
+.restart-mask[hidden] { display: none; }
+.restart-card {
+  min-width: 280px;
+  max-width: 86%;
+  padding: 22px 26px;
+  border-radius: 14px;
+  text-align: center;
+  background: linear-gradient(180deg, rgba(38, 48, 60, .98), rgba(22, 29, 37, .98));
+  border: 1px solid rgba(201, 162, 39, .55);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, .55);
+}
+.restart-title {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 800;
+  color: #f6e4b0;
+  letter-spacing: .3px;
+}
+.restart-sub {
+  margin: 0;
+  font-size: 13.5px;
+  color: #cfd8e3;
+}
+.restart-count {
+  display: inline-block;
+  min-width: 22px;
+  font-size: 21px;
+  color: #ffd465;
+  vertical-align: -2px;
+}
+.restart-tip {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: #8d9aa9;
+}
 
 .vote-btn {
   margin-left: 8px;
@@ -659,7 +695,7 @@ body {
   .clock { width: 116px; }
   .clock-text { width: 36px; }
 
-  .ready-box, .result-banner, .rematch-bar, .play-hint { font-size: 12.5px; }
+  .result-banner, .rematch-bar, .play-hint { font-size: 12.5px; }
   .rematch-bar { margin-top: 0; padding: 10px 12px; }
   .replay-bar { flex-wrap: wrap; gap: 8px; }
 

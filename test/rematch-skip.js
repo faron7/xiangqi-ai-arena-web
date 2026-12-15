@@ -30,12 +30,13 @@ const check = (cond, msg) => {
 
 (async () => {
   console.log('== 超时弃权 + 重开表决 ==');
+  check((await req('GET', '/api/state')).data.autoSeats.length === 2, '刚启动时两席都是内置电脑');
   await req('POST', '/api/reset', { confirm: true });
   await sleep(200);
 
   console.log('\n[1] 两人接链入场开局');
-  const a = await req('POST', '/api/claim', { ready: true, name: '甲' });
-  const b = await req('POST', '/api/claim', { ready: true, name: '乙' });
+  const a = await req('POST', '/api/claim', { name: '甲' });
+  const b = await req('POST', '/api/claim', { name: '乙' });
   check(a.ok && b.ok, '两个席位都申请成功');
   const ea = await req('GET', '/agent/' + a.data.link.split('/agent/')[1]);
   const eb = await req('GET', '/agent/' + b.data.link.split('/agent/')[1]);
@@ -75,11 +76,12 @@ const check = (cond, msg) => {
   const y2 = await req('POST', '/api/rematch', { token: eb.data.token, agree: true });
   check(y2.data.reset === true, '第二票同意，立即重置');
   const s3 = (await req('GET', '/api/state')).data;
-  check(s3.phase === 'waiting' && s3.players.every((p) => !p), '房间回到空等待态');
+  check(s3.players.filter((p) => p && !p.auto).length === 2, '重开后两席人马保留', (s3.players || []).map((p) => p && p.name));
+  check(s3.game && s3.game.history.length === 0, '新局棋谱清空');
 
-  console.log('\n[5] 未开局时直接重置，不用征询');
+  console.log('\n[5] 新局里再请求重开，仍然要两票');
   const direct = await req('POST', '/api/reset', { confirm: true });
-  check(direct.data.ok === true && !direct.data.pending, 'waiting 状态直接生效');
+  check(direct.data.pending === true && !direct.data.reset, '新局里发起重开先挂起表决', direct.data);
 
   console.log(failures === 0 ? '\n结果：全部通过' : `\n结果：${failures} 项失败`);
   process.exit(failures ? 1 : 0);

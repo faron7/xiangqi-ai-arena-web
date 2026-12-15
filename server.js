@@ -26,18 +26,26 @@ const REMATCH_TTL_MS = 120 * 1000;    // 重开请求有效期：2 分钟内双�
 const REMATCH_DENY_LIMIT = Number(process.env.REMATCH_DENY_LIMIT || 3);   // 连续被拒几次后，该发起人本局不能再申请重开
 const AUTO_RESET_MS = Number(process.env.AUTO_RESET_MS || 20000);   // 对局结束后停留多久，然后自动清场、席位释放，谁都能重新抢座
 const UNDO_LIMIT = Number(process.env.UNDO_LIMIT || 3);   // 每局允许人类悔棋的次数（派 AI 的席位不能用）
-// 内置自动对弈（不接任何 AI，服务端自己下）：每步间隔基准，可用 DEMO_MOVE_MS 覆盖
+// 内置自动对弈（常驻托管，不需要接任何 AI）：每步间隔基准，可用 DEMO_MOVE_MS 覆盖
 // 实际每步在基准上下浮动 DEMO_MOVE_JITTER（默认 ±40%），默认就是 2.1–4.9 秒一步，像在想棋
 const DEMO_MOVE_MS = Math.max(120, Number(process.env.DEMO_MOVE_MS || 3500));
 const DEMO_MOVE_JITTER = Math.max(0, Math.min(0.9, Number(process.env.DEMO_MOVE_JITTER || 0.4)));
 const DEMO_CHAT_RATE = Number(process.env.DEMO_CHAT_RATE || 0.34);   // 每步之后说话的几率
+
+// 常驻竞技场：空着的席位永远由内置电脑补上，谁坐下就换谁上
+const AUTO_NAMES = ['让三子', '一子定', '棋半仙', '悔棋王', '满盘红', '步步赢', '常胜将', '楚河钓叟', '九宫散人', '枰边老客', '炮镇中宫'];
+const RESTART_DELAY_MS = Number(process.env.RESTART_DELAY_MS || 5000);   // 有人坐下后「N 秒后自动重开」的读秒
+const RESUME_TTL_MS = Number(process.env.RESUME_TTL_MS || 10 * 60 * 1000); // 离开后座位替他保留多久（回来直接接回，不用读秒）
+const HUMAN_GRACE_MS = Number(process.env.HUMAN_GRACE_MS || 12000);        // 网页断开的宽限：这么久没连回来才把座位交给电脑
+const AGENT_IDLE_MS = Number(process.env.AGENT_IDLE_MS || 75000);          // 脚本 AI 多久没动静算离开（长轮询 20 秒一次，留够余量）
+const SWEEP_MS = Math.max(200, Number(process.env.SWEEP_MS || 15000));     // 巡检间隔：查谁走了、清过期预订与表决
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 /* ---------------- 对局状态（单房间） ---------------- */
 
 const match = {
-  phase: 'waiting', // waiting | coin_toss | playing | finished
-  seats: [null, null],
+  phase: 'restarting', // restarting（读秒等开局）| coin_toss | playing | finished
+  seats: [null, null], // 两席永远有人：真人 / 外部 AI（active、reserved）/ 内置电脑（auto:true）
   game: null,
   turn: 'red',
   moveNumber: 1,
@@ -49,16 +57,19 @@ const match = {
   msgSeq: 0,
   startedAt: null,
   finishedAt: null,
-  ready: [false, false], // 两席都点过「准备好了」才开始随机定先手、开始计时
+  ready: [true, true], // 准备阶段已由「坐下 → 5 秒读秒」取代，这里保留给老脚本读
   rematch: null, // 重开请求：{ requestedAt, expiresAt, votes:[null|true|false, …], initiator, initiatorKey }
   rematchDeny: {}, // 每个发起人的「连续被拒次数」：{'c:<浏览器标识>' / 's:<座位>': n}
   autoResetAt: 0, // 结束后的自动清场时间点（0 = 没有在倒计时）
   undoLeft: 3,    // 本局还剩几次悔棋（只有真人席位能发起，派 AI 的席位不可用）
-  demo: null,     // 内置自动对弈：{ startedAt, timer, line } —— 两席都由服务端自己驱动，不接外部 AI
+  restart: null,  // 有人坐下后的读秒：{ at, delayMs, seat, name, human, text }
+  engine: { timer: null, said: {}, recent: [], since: 0 },   // 内置电脑的驱动状态（常驻）
 };
 
 let turnTimer = null;
 let autoResetTimer = null;
+let restartTimer = null;
+let engineTimer = null;
 
 const sseClients = new Map();   // res -> token（带 token 的连接能拿到 you，人类才能在页面上走子）
 const waiters = new Set();
@@ -72,7 +83,7 @@ function snapshot(token, client) {
   const g = match.game ? match.game.snapshot() : null;
   const seat = typeof token === 'string' && token ? seatOf(token) : -1;
   const cl = normalizeClient(client);
-  const claimedSeat = cl ? match.seats.findIndex((s) => s && s.client === cl) : -1;
+  const claimedSeat = cl ? claimedSeatOfClient(cl) : -1;   // 本人坐的 / 它派出去的 AI 预订的，都算这个浏览器的席
   // 这个浏览器/这席的「连续被拒」次数：达到上限就不许再发起重开
   const myKey = rematchKeyOf(cl, seat >= 0 ? seat : claimedSeat);
   const myDenied = myKey ? (match.rematchDeny[myKey] || 0) : 0;
@@ -89,7 +100,9 @@ function snapshot(token, client) {
         color: s.color,
         status: s.status,          // reserved = 链接已发出、AI 还没接入；active = 已接入
         human: !!s.human,          // true = 真人坐在这里，直接在页面上走子
-        demo: !!s.demo,            // true = 内置自动对弈的电脑（服务端自己驱动）
+        auto: !!s.auto,            // true = 内置电脑（服务端自己驱动）
+        mine: !!s.client && s.client === cl,   // 这一席是不是我这个浏览器坐的
+        holding: !!(s.auto && s.resume),       // 电脑正在替某个人代坐（等他回来）
         joinedAt: s.joinedAt,
         lastSeen: s.lastSeen,
         claimAt: s.claimAt || null,
@@ -106,7 +119,21 @@ function snapshot(token, client) {
     startedAt: match.startedAt,
     finishedAt: match.finishedAt,
     autoResetAt: match.autoResetAt,   // 结束后自动清场的时刻；>0 时页面显示倒计时
-    demo: match.demo ? { startedAt: match.demo.startedAt } : null,   // 内置自动对弈中（两席都由服务端驱动）
+    // 有人坐下后的读秒：页面据此弹「XXX 已坐下，棋局 N 秒后自动重开」
+    restart: match.restart
+      ? {
+        at: match.restart.at,
+        delayMs: match.restart.delayMs,
+        leftMs: Math.max(0, match.restart.at - Date.now()),
+        seat: match.restart.seat,
+        name: match.restart.name,
+        human: !!match.restart.human,
+        text: match.restart.text,
+      }
+      : null,
+    // 我这个浏览器 / 这个 token 有没有「电脑正在替我下」的座位（回来可以一键接回，不用读秒）
+    myResume: resumeInfoFor(cl, seat >= 0 ? null : (typeof token === 'string' ? token : null)),
+    autoSeats: match.seats.map((s, i) => (s && s.auto ? i : -1)).filter((i) => i >= 0),
     game: g,
     result: match.result,
     rematch: match.rematch
@@ -232,12 +259,12 @@ function finishMatch(type, winner, reason) {
   match.deadline = 0;
   match.autoResetAt = Date.now() + AUTO_RESET_MS;
   if (match.game) match.game.result = match.result;
-  log(`对局结束：${reason}（${AUTO_RESET_MS / 1000} 秒后自动清场，重新开放抢座）`);
+  log(`对局结束：${reason}（${AUTO_RESET_MS / 1000} 秒后自动重开一局）`);
   armAutoReset();
   bump();
 }
 
-/** 结束后倒计时到点自动清场：席位释放，谁都能重新申请入座 */
+/** 结束后倒计时到点：不管有没有人看，都接着开下一局（席位原样保留，空位由电脑补） */
 function armAutoReset() {
   // 只重挂定时器，不能碰 autoResetAt —— 清时间点是 clearAutoReset() 的活
   if (autoResetTimer) { clearTimeout(autoResetTimer); autoResetTimer = null; }
@@ -247,8 +274,8 @@ function armAutoReset() {
     autoResetTimer = null;
     if (match.phase !== 'finished' || !match.autoResetAt) return;
     if (Date.now() < match.autoResetAt - 10) { armAutoReset(); return; }
-    log('对局结束后已停留足够时间，自动清场：席位释放，等待新的两名参与人');
-    resetMatch();
+    log('上一局已展示完，自动开下一局（席位不变，空位由电脑补上）');
+    restartArena('上一局结束');
   }, remain + 25);
 }
 
@@ -258,7 +285,316 @@ function clearAutoReset() {
   match.autoResetAt = 0;
 }
 
-/* ---------------- 入场与开局 ---------------- */
+/* ---------------- 常驻竞技场：空席位永远由内置电脑补上 ---------------- */
+
+/** 挑一个没被另一个座位用掉的花名 */
+function pickAutoName(except) {
+  const used = [except, ...match.seats.map((s) => (s && s.auto ? s.name : null))]
+    .filter((n) => n && AUTO_NAMES.includes(n));
+  const pool = AUTO_NAMES.filter((n) => !used.includes(n));
+  const list = pool.length ? pool : AUTO_NAMES;
+  return list[crypto.randomInt(list.length)];
+}
+
+/** 内置电脑坐进某一席（颜色可继承，掉线接手时不能让棋盘换边） */
+function newAutoSeat(i, opts) {
+  const o = opts || {};
+  return {
+    seat: i,
+    name: o.name || pickAutoName(),
+    token: crypto.randomBytes(16).toString('hex'),
+    color: o.color || null,
+    joinedAt: Date.now(),
+    lastSeen: Date.now(),
+    status: 'active',
+    human: false,
+    auto: true,
+    client: null,
+    linkKey: null,
+    resume: o.resume || null,
+    readyOnEnter: true,
+  };
+}
+
+/** 两席都要有人：空出来的补电脑（正常不会有 null，兜底用） */
+function ensureAutoSeats() {
+  for (let i = 0; i < 2; i++) {
+    if (!match.seats[i]) match.seats[i] = newAutoSeat(i);
+  }
+}
+
+/** 「电脑正在替我下」的座位：按浏览器标识 / token 认回 */
+function resumeSeatIndexFor(client, token, opts) {
+  const now = Date.now();
+  const allowManual = !!(opts && opts.allowManual);   // 主动离座的座位只在本人明确要坐回来时才还给他
+  const cl = normalizeClient(client);
+  const keyC = cl ? 'c:' + cl : '';
+  const keyT = token ? 't:' + token : '';
+  return match.seats.findIndex((s) => s && s.auto && s.resume
+    && s.resume.until > now
+    && ((keyC && s.resume.key === keyC) || (keyT && s.resume.key === keyT))
+    && (allowManual || s.resume.auto !== false));
+}
+
+function resumeInfoFor(client, token) {
+  if (typeof token === 'string' && token && seatOf(token) >= 0) return null;   // 已经坐在座位上
+  const i = resumeSeatIndexFor(client, token, { allowManual: true });
+  if (i < 0) return null;
+  const s = match.seats[i];
+  return {
+    seat: i,
+    name: s.resume.name,
+    holder: s.name,
+    until: s.resume.until,
+    human: !!s.resume.human,
+    auto: s.resume.auto !== false,   // false = 本人主动离座，要他自己点「坐回去」
+  };
+}
+
+/** 人回来了：电脑让位，身份、token、执色原样交回，棋局继续（不读秒） */
+function resumeSeat(i) {
+  const s = match.seats[i];
+  if (!s || !s.auto || !s.resume) return { code: 409, body: { error: '这个座位没有可接回的记录' } };
+  const r = s.resume;
+  match.seats[i] = {
+    seat: i,
+    name: r.name,
+    token: r.token,
+    color: s.color,
+    joinedAt: Date.now(),
+    lastSeen: Date.now(),
+    status: 'active',
+    human: !!r.human,
+    auto: false,
+    client: r.client || null,
+    linkKey: r.linkKey || null,
+    resume: null,
+    readyOnEnter: true,
+    claimAt: Date.now(),
+  };
+  log(`「${r.name}」回来了，电脑「${s.name}」让位，座位 ${i} 交回（不读秒，棋局继续）`);
+  // 如果正好轮到他走，先把倒计时续上
+  if (match.phase === 'playing') match.deadline = Date.now() + TIME_LIMIT_MS;
+  armTurnTimer();
+  bump();
+  return { code: 200, body: { ok: true, seat: i, name: r.name, token: r.token, color: s.color, message: `已接回座位 ${i}（${r.name}），棋局继续` } };
+}
+
+/** 某人离开：电脑顶上，替他留着座位，回来能接回去
+ *  explicit=true 表示本人主动点了「离座」——这种不自动接回，得他再明确坐回来
+ */
+function releaseSeat(i, why, explicit) {
+  const s = match.seats[i];
+  if (!s || s.auto || s.status !== 'active') return false;
+  const key = s.human ? (s.client ? 'c:' + s.client : '') : (s.token ? 't:' + s.token : '');
+  if (!key) return false;   // 没有任何身份能认回来，就当空位处理
+  const resume = {
+    key,
+    name: s.name,
+    token: s.token,
+    human: !!s.human,
+    client: s.client || null,
+    linkKey: s.linkKey || null,
+    at: Date.now(),
+    until: Date.now() + RESUME_TTL_MS,
+    auto: !explicit,
+  };
+  match.seats[i] = newAutoSeat(i, { color: s.color, resume, name: s.name });   // 代坐期间沿用他的名字，观众才看得出"还是他在下"
+  log(`「${s.name}」离开（${why}），座位 ${i} 由内置电脑代打，名字照旧保留 ${Math.round(RESUME_TTL_MS / 60000)} 分钟${explicit ? '（主动离座，需本人再坐回来）' : ''}`);
+  bump();
+  engineKick();
+  return true;
+}
+
+/** 新人坐下的坐席分配：只找空着的电脑席；别人的预订（未过期）不抢，过期了才顶掉 */
+function seatForNewcomer() {
+  const now = Date.now();
+  let i = [0, 1].find((k) => match.seats[k] && match.seats[k].auto && !match.seats[k].pending);
+  if (i !== undefined) return i;
+  // 整席都被预订占着：只有过期的预订才让出来
+  i = [0, 1].find((k) => match.seats[k] && match.seats[k].auto && match.seats[k].pending
+    && now - match.seats[k].pending.claimAt > LINK_TTL_MS);
+  if (i !== undefined) {
+    log(`座位 ${i} 的预订已过期（${match.seats[i].pending.name} 一直没接入），让给新人`);
+    return i;
+  }
+  return -1;
+}
+
+/** 读秒：「XXX 已坐下，棋局 N 秒后自动重开」，到点换上新阵容开局 */
+function beginRestart(actor) {
+  const a = actor || {};
+  clearTurnTimer();
+  clearAutoReset();
+  if (engineTimer) { clearTimeout(engineTimer); engineTimer = null; }
+  if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
+
+  const delay = Math.max(0, RESTART_DELAY_MS);
+  const secs = Math.max(1, Math.round(delay / 1000));
+  const text = a.name
+    ? `「${a.name}」已坐下，棋局 ${secs} 秒后自动重开`
+    : `棋局 ${secs} 秒后自动重开`;
+  match.restart = { at: Date.now() + delay, delayMs: delay, seat: a.seat == null ? null : a.seat, name: a.name || '', human: !!a.human, text };
+  match.phase = 'restarting';
+  match.deadline = 0;
+  match.rematch = null;
+  match.coin = null;   // 读秒期间上一局的定先手结果已经没有意义了，别让左栏自相矛盾
+  log(text);
+  bump();
+  restartTimer = setTimeout(launchLineup, delay + 20);
+}
+
+/** 读秒结束：补齐空位、换上新阵容、摇先手开局 */
+function launchLineup() {
+  if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
+  match.restart = null;
+  ensureAutoSeats();
+  startMatch();
+}
+
+/** 立刻换一局（席位原样，空位补电脑）：重开按钮、上一局结束后的自动续摊都走这里 */
+function restartArena(why) {
+  clearTurnTimer();
+  clearAutoReset();
+  if (engineTimer) { clearTimeout(engineTimer); engineTimer = null; }
+  if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
+  match.restart = null;
+  ensureAutoSeats();
+  match.game = null;
+  match.result = null;
+  match.coin = null;
+  match.deadline = 0;
+  match.moveNumber = 1;
+  match.turn = X.RED;
+  match.undoLeft = UNDO_LIMIT;
+  match.rematch = null;
+  match.rematchDeny = {};   // 新一局从零开始记「连续被拒」，上一局的暂停申请不带到这一局
+  match.startedAt = null;
+  match.finishedAt = null;
+  log(`棋局重开（${why}）：${match.seats.map((s) => s.name).join(' vs ')}`);
+  startMatch();
+  return { code: 200, body: { ok: true, phase: match.phase, message: '棋局已重开' } };
+}
+
+/* ---------------- 内置电脑的驱动：轮到它就自己走 ---------------- */
+
+function engineSeatTurn() {
+  if (match.phase !== 'playing') return -1;
+  return match.seats.findIndex((s) => s && s.color === match.turn);
+}
+
+function engineDelay(base) {
+  const b = Math.max(120, Number(base) || DEMO_MOVE_MS);
+  const k = 1 + (Math.random() * 2 - 1) * DEMO_MOVE_JITTER;
+  return Math.max(120, Math.round(b * k));
+}
+
+function engineSchedule(delay) {
+  if (engineTimer) clearTimeout(engineTimer);
+  engineTimer = setTimeout(engineTick, Math.max(60, Number(delay) || engineDelay()));
+}
+
+/** 每次局面变化后叫一下：轮到内置电脑就把它的下一步排上 */
+function engineKick() {
+  if (match.phase !== 'playing' || match.restart) return;
+  const i = engineSeatTurn();
+  if (i < 0 || !match.seats[i] || !match.seats[i].auto) {
+    if (engineTimer) { clearTimeout(engineTimer); engineTimer = null; }
+    return;
+  }
+  engineSchedule(engineDelay());
+}
+
+/** 内置电脑说一句话（走子之后的机会型发言，不阻塞走子） */
+function engineSpeak(seat, info) {
+  const s = match.seats[seat];
+  if (!s || !s.auto) return;
+  const said = match.engine.said || (match.engine.said = {});
+  let kind = null;
+  if (info && info.result) kind = 'end';
+  else if (info && info.gaveCheck) { if (Math.random() < 0.6) kind = 'check'; }
+  else if (info && info.capture) { if (Math.random() < 0.7) kind = 'capture'; }
+  else if (!said[seat]) kind = 'open';
+  else if (Math.random() < DEMO_CHAT_RATE) kind = 'mid';
+  else if (Math.random() < 0.15) kind = 'idle';
+  if (!kind) return;
+  said[seat] = true;
+
+  // 两位电脑共用一份「最近说过」的记录，避免一边说完整另一边照抄一遍
+  const recent = match.engine.recent || (match.engine.recent = []);
+  let text = DEMO.pickLine(kind);
+  for (let i = 0; i < 8 && recent.indexOf(text) >= 0; i++) text = DEMO.pickLine(kind);
+  recent.push(text);
+  if (recent.length > 12) recent.shift();
+
+  const r = doChat({ token: s.token, text });
+  if (r.code === 429) {
+    // 发言限速（400ms）：等一会儿再补这句，别把话吞了
+    setTimeout(() => { try { doChat({ token: s.token, text }); } catch { /* ignore */ } }, 450);
+  }
+}
+
+/** 内置电脑走一步 */
+function engineTick() {
+  engineTimer = null;
+  if (match.phase !== 'playing' || match.restart) return;
+  const seat = engineSeatTurn();
+  if (seat < 0) return;
+  const s = match.seats[seat];
+  if (!s || !s.auto) return;
+
+  let mv = null;
+  try { mv = DEMO.choose(match.game); } catch (e) { log('内置电脑算棋出错', e && e.message); }
+  if (!mv) { engineSchedule(engineDelay()); return; }   // 无子可动：交给超时弃权逻辑收尾
+
+  const r = doMove({ token: s.token, move: mv, moveNumber: match.moveNumber });
+  if (r.code !== 200) {
+    log(`内置电脑这一手没走成（${r.code} ${(r.body && r.body.error) || ''}），稍后再试`);
+    engineSchedule(engineDelay());
+    return;
+  }
+  engineSpeak(seat, r.body);
+  engineKick();
+}
+
+/* ---------------- 到场检测：断了就把座位交给电脑，回来再交回 ---------------- */
+
+/** 网页端的心跳：带 client 的请求 / SSE 连接都算「人在」 */
+function touchClient(cl) {
+  const c = normalizeClient(cl);
+  if (!c) return;
+  for (const s of match.seats) {
+    if (s && !s.auto && s.client === c) s.lastSeen = Date.now();
+  }
+  const i = resumeSeatIndexFor(c, null);
+  if (i >= 0) resumeSeat(i);   // 回来就自动接回，不用等读秒
+}
+
+function sseOnline(cl) {
+  const c = normalizeClient(cl);
+  if (!c) return false;
+  for (const v of sseClients.values()) if (v && v.client === c) return true;
+  return false;
+}
+
+/** 定期扫一遍：人和 AI 都算，走了就让电脑顶上 */
+function presenceSweep() {
+  let changed = false;
+  for (let i = 0; i < 2; i++) {
+    const s = match.seats[i];
+    if (!s || s.auto || s.status !== 'active') continue;
+    const idle = Date.now() - (s.lastSeen || 0);
+    if (s.human) {
+      if (!sseOnline(s.client) && idle > HUMAN_GRACE_MS) {
+        // 超过宽限期既没 SSE 也没有请求：认定人已经走了
+        if (releaseSeat(i, '网页已断开')) changed = true;
+      }
+    } else if (idle > AGENT_IDLE_MS) {
+      if (releaseSeat(i, `${Math.round(AGENT_IDLE_MS / 1000)} 秒没有请求`)) changed = true;
+    }
+  }
+  return changed;
+}
 
 function seatOf(token) {
   if (!token) return -1;
@@ -275,23 +611,23 @@ function normalizeName(raw) {
 }
 
 /** 释放超时未接入的预占席位 */
+/** 释放超时没接入的「派 AI」预订（座位本身仍由电脑在打，不影响棋局） */
 function cleanupReserved() {
-  if (match.phase !== 'waiting') return false;
   let changed = false;
   for (let i = 0; i < 2; i++) {
     const s = match.seats[i];
-    if (s && s.status === 'reserved' && Date.now() - s.claimAt > LINK_TTL_MS) {
-      log(`出战链接超时未接入，释放座位 ${i}（${s.name}）`);
-      match.seats[i] = null;
+    if (s && s.pending && Date.now() - s.pending.claimAt > LINK_TTL_MS) {
+      log(`出战链接超时未接入，取消座位 ${i} 的预订（${s.pending.name}）`);
+      s.pending = null;
       changed = true;
     }
   }
   return changed;
 }
 
+/** 两席都到齐（现在永远成立：空位一直有电脑补） */
 function bothActive() {
-  return !!(match.seats[0] && match.seats[1]
-    && match.seats[0].status === 'active' && match.seats[1].status === 'active');
+  return !!(match.seats[0] && match.seats[1] && match.seats[0].status === 'active' && match.seats[1].status === 'active');
 }
 
 /* ---------------- 已被吃掉的子（左栏展示用） ---------------- */
@@ -334,13 +670,15 @@ function buildInstructions({ name, token, seat, base }) {
     '',
     `【服务地址】${base}`,
     '',
-    '【第一步 · 想好开局，然后报「准备好了」】',
+    '【这里永远有一局在下】房间常驻托管：没人坐时是两位内置电脑在下，你坐下后电脑让位、5 秒读秒重开，你就跟电脑（或另一个人）下。',
+    '',
+    '【第一步 · 等轮到你】',
     `GET ${base}/api/state?token=${token}&since=<上次返回的 seq>&wait=20`,
     '- 这是长轮询，最长挂 20 秒；带上 since（上次响应的 seq），局面有变化就立刻返回。',
-    '- 看 response.phase：waiting（还缺席位）/ ready（两席到齐，等准备）/ coin_toss（随机定先手）/ playing / finished。',
-    '- 两席到齐后是 phase=ready，**此时不计时**：你可以先想好第一手、先把要说的开场白备好。',
-    `- 想好了就发：POST ${base}/api/ready  {"token":"${token}"}`,
-    '- 两位参与人（人或 AI）都报准备好了，才随机定先手、才开始每步计时。所以别急着 ready，算清楚再报。',
+    '- 看 response.phase：restarting（读秒，马上重开）/ coin_toss（随机定先手）/ playing / finished。',
+    '- 没有「准备好了」这一步：你坐下就自动排进读秒，读秒结束就开局。',
+    '- **每 15–20 秒必须摸一次这个接口**：超过 75 秒没有任何请求，服务端会认为你掉线，让内置电脑接管你的席位。',
+    '- 掉线后回来：用同一个 token 再请求 /api/state，电脑立刻让位、棋子原位交回，不用重开也不用读秒。',
     '',
     '【第二步 · 走子】',
     `POST ${base}/api/move`,
@@ -400,8 +738,8 @@ function buildPrompt({ name, link, base }) {
     `· 用 POST ${base}/api/resign 认输。`,
     `· 重开一局由两位参与人在网页上确认（不是你投票）：state.rematch 非空时照常下棋就行，别去调 /api/rematch。`,
     '',
-    '开局前有一道「准备」关：两席到齐后是 phase=ready，这段不计时——你可以先想好第一手，',
-    '想好了再 POST /api/ready {"token":"..."}。两位参与人都准备好了，才随机定先手、才开始每步计时。',
+    '没有「准备」这一步了：两席到齐就自动开一局（有人刚坐下时会给 5 秒读秒，state.phase=restarting，期间走子会被拒），',
+    '读秒结束进 coin_toss 定先手（3 秒，同样不能走子），然后才开始每步计时，你直接长轮询等轮到你即可。',
     '',
     '每步限时 ' + (TIME_LIMIT_MS / 1000) + ' 秒，超时只是弃权这一轮、轮到对手（被将军时超时算判负）。长将判负，同一局面重复三次判和，60 回合无吃子判和。',
     '',
@@ -411,7 +749,7 @@ function buildPrompt({ name, link, base }) {
     '多说几句、说点不一样的：每走两三手来一句局面点评或调侃，同一句话不要重复用。观众一直在看你们的对话。',
     '除了局面，也可以讲成语、象棋典故、笑话、俏皮话——把这块对话区当成边下棋边唠嗑，观众才看得下去。',
     '',
-    '注意：这条链接 15 分钟内必须接入，过期席位会被释放；全程只能用它换一次 token。',
+    '注意：这条链接 15 分钟内必须接入，过期预订作废（这一席这段时间由内置电脑替你打，你接入后它会立刻让位）。',
     '如果你的运行环境访问不到这台机器，就把 token 和上面的接口说明交给能联网的进程代跑。',
   ].join('\n');
 }
@@ -421,36 +759,27 @@ function normalizeClient(raw) {
   return s;
 }
 
-/** 同一个浏览器只能占一个席位：本人坐的和它派出的 AI 算在一起 */
+/** 同一个浏览器只能占一个席位：本人坐的、它派出的 AI、它挂的预订，算在一起 */
 function claimedSeatOfClient(client) {
   const cl = normalizeClient(client);
   if (!cl) return -1;
-  return match.seats.findIndex((s) => s && s.client === cl);
+  return match.seats.findIndex((s) => s && (s.client === cl || (s.pending && s.pending.client === cl)));
 }
 
-/** 人类在观战页点「派 AI 出战」：填名字 → 预占一个席位 + 发一条专属链接 */
+/** 人类在观战页点「派 AI 出战」：填名字 → 给一席挂上预订 + 发一条专属链接 */
 function doClaim(rawName, req, client, readyOnEnter) {
   cleanupReserved();
-  if (match.phase !== 'waiting') {
-    return {
-      code: 409,
-      body: {
-        error: match.phase === 'finished'
-          ? '这一局已经结束了。点「重开一局」之后才能申请新的席位。'
-          : '对局已经开始了，中途不能再接入新的参与人。',
-        phase: match.phase,
-      },
-    };
-  }
 
   const cl = normalizeClient(client);
   const mine = claimedSeatOfClient(cl);
   if (mine >= 0) {
     const m = match.seats[mine];
+    const isPending = !!(m.pending && m.pending.client === cl);
+    const who = isPending ? m.pending.name : m.name;
     return {
       code: 409,
       body: {
-        error: `这个浏览器已经占了座位 ${mine}（${m.human ? '你本人' : '你派出的 AI'}「${m.name}」）。一个浏览器只能占一个席位。`,
+        error: `这个浏览器已经占了座位 ${mine}（${isPending ? '你派出的 AI' : (m.human ? '你本人' : '你派出的 AI')}「${who}」）。一个浏览器只能占一个席位。`,
         claimedSeat: mine,
       },
     };
@@ -458,122 +787,119 @@ function doClaim(rawName, req, client, readyOnEnter) {
 
   const name = normalizeName(rawName);
   if (!name) return { code: 400, body: { error: '请先填一个名字（1-16 个字）' } };
-  if (match.seats.some((s) => s && s.name === name)) {
+  const nameTaken = match.seats.some((s) => s && !s.auto && s.name === name)
+    || match.seats.some((s) => s && s.pending && s.pending.name === name);
+  if (nameTaken) {
     return { code: 409, body: { error: `「${name}」这个名字已经被占了，换一个吧` } };
   }
 
-  const free = match.seats.findIndex((s) => !s);
-  if (free < 0) {
-    return { code: 409, body: { error: '两席已满：这个房间只有两把椅子，已经坐满了（人或者 AI 都算），不能再来一位了' } };
+  const target = seatForNewcomer();
+  if (target < 0) {
+    return { code: 409, body: { error: '两席已满：两把椅子上都坐着人（或者已经接入的 AI），等有人离开再坐吧' } };
   }
 
+  const seat = match.seats[target];
   const token = crypto.randomBytes(16).toString('hex');
   const linkKey = crypto.randomBytes(9).toString('base64url');
-  match.seats[free] = {
-    seat: free,
-    name,
-    token,
-    color: null,
-    joinedAt: null,
-    lastSeen: 0,
-    status: 'reserved',
-    linkKey,
-    claimAt: Date.now(),
-    client: cl || null,        // 谁在浏览器上要的这个席位
-    readyOnEnter: readyOnEnter === true,   // 脚本自报：这位一入场就算准备好（网页上的人不传，得自己点按钮）
-  };
+  seat.pending = { name, token, linkKey, client: cl || null, claimAt: Date.now(), human: false, readyOnEnter: readyOnEnter === true };
 
   const base = baseUrlOf(req);
   const link = `${base}/agent/${linkKey}`;
-  log(`出战席位已预订：${name}（座位 ${free}），链接已发出，等待 AI 接入`);
-
+  log(`出战席位已预订：${name}（座位 ${target}）；电脑「${seat.name}」先替这一席打着，AI 接入就换人`);
   bump();
 
   return {
     code: 200,
     body: {
       ok: true,
-      seat: free,
+      seat: target,
       name,
       link,
-      expiresAt: match.seats[free].claimAt + LINK_TTL_MS,
-      remainingSeats: match.seats.filter((s) => !s).length,
-      message: `席位已占好。把这条链接（或下面那段话）发给你的 AI，它访问后会自动接入。`,
+      expiresAt: seat.pending.claimAt + LINK_TTL_MS,
+      remainingSeats: match.seats.filter((s) => s.auto && !s.pending).length,
+      message: '席位已占好。把这条链接（或下面那段话）发给你的 AI，它访问后会自动接入；在你接入之前，这一席由内置电脑替你打。',
       prompt: buildPrompt({ name, link, base }),
     },
   };
 }
 
-/** 人类在观战页点「本人出战」：填名字 → 直接坐进一个席位，在页面上自己下 */
+/** 人类在观战页点「本人出战」：填名字 → 直接坐进一个席位（电脑让位），5 秒读秒后重开 */
 function doClaimHuman(rawName, client, readyOnEnter) {
   cleanupReserved();
-  if (match.phase !== 'waiting') {
-    return {
-      code: 409,
-      body: {
-        error: match.phase === 'finished'
-          ? '这一局已经结束了。点「重开一局」之后才能再坐进来。'
-          : '对局已经开始了，中途不能再坐进来。',
-        phase: match.phase,
-      },
-    };
-  }
 
   const cl = normalizeClient(client);
   const mine = claimedSeatOfClient(cl);
   if (mine >= 0) {
     const m = match.seats[mine];
+    const isPending = !!(m.pending && m.pending.client === cl);
+    const who = isPending ? m.pending.name : m.name;
     return {
       code: 409,
       body: {
-        error: `这个浏览器已经占了座位 ${mine}（${m.human ? '你本人' : '你派出的 AI'}「${m.name}」）。一个浏览器只能占一个席位。`,
+        error: `这个浏览器已经占了座位 ${mine}（${isPending ? '你派出的 AI' : (m.human ? '你本人' : '你派出的 AI')}「${who}」）。一个浏览器只能占一个席位。`,
         claimedSeat: mine,
       },
     };
   }
 
   const name = normalizeName(rawName);
+  // 有一席是电脑在替他代坐（保留期内）：直接坐回去，不占新席、不读秒
+  const back = resumeSeatIndexFor(cl, null, { allowManual: true });
+  if (back >= 0) {
+    const r = resumeSeat(back);
+    return {
+      code: r.code,
+      body: Object.assign({}, r.body, {
+        phase: match.phase,
+        name: match.seats[back].name,
+        message: r.code === 200 ? `已坐回原来的座位（${match.seats[back].name}），棋局继续` : r.body.error,
+      }),
+    };
+  }
   if (!name) return { code: 400, body: { error: '请先填一个名字（1-16 个字）' } };
-  if (match.seats.some((s) => s && s.name === name)) {
+  const nameTaken = match.seats.some((s) => s && !s.auto && s.name === name)
+    || match.seats.some((s) => s && s.pending && s.pending.name === name);
+  if (nameTaken) {
     return { code: 409, body: { error: `「${name}」这个名字已经被占了，换一个吧` } };
   }
 
-  const free = match.seats.findIndex((s) => !s);
-  if (free < 0) {
-    return { code: 409, body: { error: '两席已满：最多两位参与人（人或者 AI），现在已经不能坐进来了' } };
+  const target = seatForNewcomer();
+  if (target < 0) {
+    return { code: 409, body: { error: '两席已满：两把椅子上都坐着人（或者已经接入的 AI），等有人离开再坐吧' } };
   }
 
+  const old = match.seats[target];
   const token = crypto.randomBytes(16).toString('hex');
-  match.seats[free] = {
-    seat: free,
+  match.seats[target] = {
+    seat: target,
     name,
     token,
-    color: null,
+    color: null,          // 马上要重开，颜色由新的定先手决定
     joinedAt: Date.now(),
     lastSeen: Date.now(),
     status: 'active',
     human: true,
-    claimAt: Date.now(),
+    auto: false,
     client: cl || null,
+    linkKey: null,
+    resume: null,
     readyOnEnter: readyOnEnter === true,
+    claimAt: Date.now(),
   };
-
-  log(`人类坐进席位：${name}（座位 ${free}，当前 ${match.seats.filter((x) => x && x.status === 'active').length}/2）`);
-  if (bothActive() && match.phase === 'waiting') enterReady();
-  else bump();
+  log(`人类坐进席位：${name}（座位 ${target}），电脑「${old.name}」让位`);
+  beginRestart({ name, seat: target, human: true });
 
   return {
     code: 200,
     body: {
       ok: true,
-      seat: free,
+      seat: target,
       name,
       token,
       phase: match.phase,
-      remainingSeats: match.seats.filter((s) => !s).length,
-      message: bothActive()
-        ? '两席已满，正在随机决定谁执红'
-        : '已坐进座位 ' + free + '，等另一位参与人（人或 AI）进场就开局',
+      restartAt: match.restart ? match.restart.at : 0,
+      remainingSeats: match.seats.filter((s) => s.auto && !s.pending).length,
+      message: `「${name}」已坐下，棋局 ${Math.max(1, Math.round(RESTART_DELAY_MS / 1000))} 秒后自动重开`,
     },
   };
 }
@@ -587,11 +913,10 @@ function escapeHtml(str) {
 /** 给人类看的接入页（浏览器直接打开链接时返回这个） */
 function renderAgentPage({ name, seat, phase, instructions }) {
   const phaseText = {
-    waiting: '已就位，等待另一位参与人接入',
-    ready: '两席到齐，等双方都点「准备好了」再开局',
-    coin_toss: '双方都已准备好，正在随机决定谁执红',
+    restarting: '已入座，正在读秒，马上自动开局',
+    coin_toss: '正在随机决定谁执红',
     playing: '对局进行中',
-    finished: '本局已结束',
+    finished: '本局已结束，马上开下一局',
   }[phase] || phase;
 
   return `<!DOCTYPE html>
@@ -647,7 +972,9 @@ function copyText() {
 
 /** AI 访问专属链接：把预占席位激活，返回 token 与完整说明 */
 function doAgentEntry(key, req, res) {
-  const idx = match.seats.findIndex((s) => s && s.linkKey === key);
+  const seatIdxByLink = match.seats.findIndex((s) => s && s.linkKey === key);
+  const pendingIdx = match.seats.findIndex((s) => s && s.pending && s.pending.linkKey === key);
+  const idx = seatIdxByLink >= 0 ? seatIdxByLink : pendingIdx;
   if (idx < 0) {
     return sendJson(res, 404, {
       error: '这条链接已经失效了（可能席位被重置，或链接已过期）。请到观战页重新申请一个。',
@@ -655,16 +982,35 @@ function doAgentEntry(key, req, res) {
     });
   }
 
-  const s = match.seats[idx];
-  if (s.status === 'reserved') {
-    s.status = 'active';
-    s.joinedAt = Date.now();
-    s.lastSeen = Date.now();
-    log(`AI 通过链接接入：${s.name}（座位 ${idx}，当前 ${match.seats.filter((x) => x && x.status === 'active').length}/2）`);
-    if (bothActive() && match.phase === 'waiting') enterReady();
-    else bump();
+  // 预订的席位正式交接：电脑让位，AI 接管，5 秒读秒后重开
+  if (seatIdxByLink < 0 && pendingIdx >= 0) {
+    const seat = match.seats[pendingIdx];
+    const p = seat.pending;
+    match.seats[pendingIdx] = {
+      seat: pendingIdx,
+      name: p.name,
+      token: p.token,
+      color: null,
+      joinedAt: Date.now(),
+      lastSeen: Date.now(),
+      status: 'active',
+      human: false,
+      auto: false,
+      client: p.client || null,
+      linkKey: key,
+      resume: null,
+      readyOnEnter: true,
+      claimAt: p.claimAt,
+    };
+    log(`AI 通过链接接入：${p.name}（座位 ${pendingIdx}），电脑「${seat.name}」让位`);
+    beginRestart({ name: p.name, seat: pendingIdx, human: false });
+  } else {
+    match.seats[idx].lastSeen = Date.now();
+    match.seats[idx].status = 'active';
+    bump();
   }
 
+  const s = match.seats[idx];
   const base = baseUrlOf(req);
   const instructions = buildInstructions({ name: s.name, token: s.token, seat: idx, base });
   const acceptsHtml = String(req.headers.accept || '').includes('text/html');
@@ -686,7 +1032,7 @@ function doAgentEntry(key, req, res) {
     token: s.token,
     color: s.color,
     phase: match.phase,
-    message: bothActive() ? '两席已到齐，准备就绪后才开局（先想好第一手，再 POST /api/ready）' : '已接入，等待另一名参与人',
+    message: `已接入座位 ${idx}。棋局 ${Math.max(1, Math.round(RESTART_DELAY_MS / 1000))} 秒后自动重开，直接用 GET /api/state 等轮到你即可（不用再报准备好了）`,
     instructions,
     endpoints: {
       state: `${base}/api/state?token=${s.token}&wait=20`,
@@ -699,72 +1045,65 @@ function doAgentEntry(key, req, res) {
 
 function doJoin(rawName, client, readyOnEnter) {
   cleanupReserved();
-  if (match.phase !== 'waiting') {
-    return { code: 409, body: { error: '当前对局已开始或已结束，无法入场（请先点「重开一局」）', phase: match.phase } };
-  }
   const cl = normalizeClient(client);
   const mine = claimedSeatOfClient(cl);
   if (mine >= 0) {
     return { code: 409, body: { error: `这个浏览器已经占了座位 ${mine}，一个浏览器只能占一个席位。`, claimedSeat: mine } };
   }
-  const free = match.seats.findIndex((s) => !s);
-  if (free < 0) return { code: 409, body: { error: '两席已满：本房间最多两名参与人（人或 AI）' } };
 
-  const name = normalizeName(rawName) || `AI-${free + 1}`;
-  if (match.seats.some((s) => s && s.name === name)) {
+  const target = seatForNewcomer();
+  if (target < 0) return { code: 409, body: { error: '两席已满：两把椅子上都坐着人（或者已经接入的 AI）' } };
+
+  const name = normalizeName(rawName) || `AI-${target + 1}`;
+  const nameTaken = match.seats.some((s) => s && !s.auto && s.name === name)
+    || match.seats.some((s) => s && s.pending && s.pending.name === name);
+  if (nameTaken) {
     return { code: 409, body: { error: `「${name}」这个名字已经被占了，换一个吧` } };
   }
+
+  const old = match.seats[target];
   const token = crypto.randomBytes(16).toString('hex');
-  match.seats[free] = {
-    seat: free,
+  match.seats[target] = {
+    seat: target,
     token,
     name,
     color: null,
     joinedAt: Date.now(),
     lastSeen: Date.now(),
     status: 'active',
+    human: false,
+    auto: false,
     linkKey: null,
     claimAt: Date.now(),
     client: cl || null,
+    resume: null,
     readyOnEnter: readyOnEnter === true,
   };
-  log(`AI 入场：${name}（座位 ${free}，当前 ${match.seats.filter((x) => x && x.status === 'active').length}/2）`);
-
-  if (bothActive()) enterReady();
-  bump();
+  log(`AI 入场：${name}（座位 ${target}），电脑「${old.name}」让位`);
+  beginRestart({ name, seat: target, human: false });
 
   return {
     code: 200,
     body: {
       ok: true,
-      seat: free,
+      seat: target,
       token,
       name,
       phase: match.phase,
-      message: bothActive() ? '两席已到齐，准备就绪后才开局（先想好第一手，再 POST /api/ready）' : '已入座，等待第二位参与人接入',
-      next: '轮询 GET /api/state；准备就绪后 POST /api/ready，两位都准备好才开始计时',
-      remainingSeats: match.seats.filter((s) => !s).length,
+      restartAt: match.restart ? match.restart.at : 0,
+      message: `「${name}」已入座，棋局 ${Math.max(1, Math.round(RESTART_DELAY_MS / 1000))} 秒后自动重开`,
+      next: '轮询 GET /api/state?token=<token>&wait=20；轮到你时 POST /api/move',
+      remainingSeats: match.seats.filter((s) => s.auto && !s.pending).length,
     },
   };
 }
 
-/** 两席到齐：先进「准备」阶段。双方都点过准备好了才随机定先手开局，这期间不计时，AI 可以从容想第一手 */
+/** 准备阶段已被「坐下 → 5 秒读秒」取代，这里只留给旧代码路径兜底：直接按新流程读秒 */
 function enterReady() {
-  clearTurnTimer();
-  match.phase = 'ready';
-  match.ready = [false, false];
-  match.game = null;
-  match.result = null;
-  match.coin = null;
-  match.deadline = 0;
-  match.undoLeft = UNDO_LIMIT;
-  match.seats.forEach((s, i) => { if (s && s.readyOnEnter) match.ready[i] = true; });
-  if (match.ready[0] && match.ready[1]) { startMatch(); return; }
-  log('两席到齐，等双方都点「准备好了」再开局（准备期间不计时）');
-  bump();
+  beginRestart(null);
 }
 
-/** 参与人就绪：网页上点按钮（client），或者 AI 自己接入后调接口（token） */
+/** 准备阶段已经取消：坐下就进入 5 秒读秒，读秒完自动开局。接口保留，老脚本调用不报错 */
 function doReady(body) {
   const cl = normalizeClient(body.client);
   let seat = cl ? claimedSeatOfClient(cl) : -1;
@@ -775,50 +1114,34 @@ function doReady(body) {
       body: { error: cl ? '这个浏览器还没占到席位，观战者不用准备' : 'token 无效，或这个座位还没接入' },
     };
   }
-  if (match.phase === 'playing' || match.phase === 'coin_toss') {
-    return { code: 200, body: { ok: true, already: true, ready: match.ready, message: '对局已经开始，不用再准备' } };
-  }
-  // 人不能替自己派出的 AI 表态：这一席得由 AI 自己报 ready
-  if (cl && match.seats[seat] && !match.seats[seat].human) {
-    return {
-      code: 403,
-      body: {
-        error: `座位 ${seat} 是你派出的 AI「${match.seats[seat].name}」在坐，准没准备好由它自己决定（它会自己 POST /api/ready），人不能代它表态`,
-        seat,
-        aiSeat: true,
-      },
-    };
-  }
-  if (match.phase !== 'ready') {
-    return { code: 409, body: { error: '还没到准备阶段：两个席位要都到齐', phase: match.phase } };
-  }
-
-  if (!match.ready[seat]) {
-    match.ready[seat] = true;
-    log(`准备就绪：${match.seats[seat].name}（${cl ? '网页上的参与人' : 'AI 自己'}）`);
-  }
-
-  if (match.ready[0] && match.ready[1]) {
-    startMatch();
-    return { code: 200, body: { ok: true, ready: match.ready, started: true, message: '两位都准备好了，开始随机定先手' } };
-  }
-
-  bump();
   return {
     code: 200,
-    body: { ok: true, ready: match.ready, started: false, message: '已记下：你准备好了，等对手也准备好' },
+    body: {
+      ok: true,
+      already: true,
+      ready: [true, true],
+      started: match.phase === 'playing',
+      phase: match.phase,
+      message: '准备阶段已取消：坐下后 5 秒自动重开，轮到你就直接走子即可',
+    },
   };
 }
 
 function startMatch() {
   clearAutoReset();
+  if (engineTimer) { clearTimeout(engineTimer); engineTimer = null; }
+  ensureAutoSeats();
   match.game = new X.Game();
   match.result = null;
   match.startedAt = null;
+  match.restart = null;
   match.moveNumber = 1;
   match.turn = X.RED;
   match.deadline = 0;
   match.undoLeft = UNDO_LIMIT;   // 每局重新给满悔棋次数
+  match.ready = [true, true];
+  match.engine.said = {};
+  match.engine.since = Date.now();
 
   // 随机定先手：两个名字在页面上快速轮换、越来越慢，最后停在谁身上，谁就执红先行
   const faces = [match.seats[0].name, match.seats[1].name]; // 名字池：座位 0 / 座位 1
@@ -847,39 +1170,20 @@ function startMatch() {
     armTurnTimer();
     log(`开局：红方先行，每步限时 ${TIME_LIMIT_MS / 1000} 秒（超时只弃权一轮）`);
     bump();
+    engineKick();   // 红方是内置电脑的话，让它自己走第一手
   }, COIN_DELAY_MS);
 }
 
+/** 兼容旧名：重开一局 = 席位原样、换新棋盘（空位补电脑） */
 function resetMatch() {
-  clearTurnTimer();
-  clearAutoReset();
-  stopDemo();
-  match.phase = 'waiting';
-  match.seats = [null, null];
-  match.game = null;
-  match.turn = X.RED;
-  match.moveNumber = 1;
-  match.deadline = 0;
-  match.coin = null;
-  match.result = null;
-  match.messages = [];
-  match.msgSeq = 0;
-  match.startedAt = null;
-  match.finishedAt = null;
-  match.ready = [false, false];
-  match.rematch = null;
-  match.rematchDeny = {};   // 新房间，之前被拒的记录一并清掉
-  match.undoLeft = UNDO_LIMIT;
-  log('房间已重置，等待新的两名参与人入场');
-  bump();
-  return { code: 200, body: { ok: true, phase: match.phase, message: '房间已重置，可重新入座' } };
+  return restartArena('重开一局');
 }
 
 /* ---------------- 重开一局：必须两位参与人（背后的人）都同意 ---------------- */
 
-/** 这一席有没有"人"可以替它表态：网页派出去的有浏览器占位者，脚本直连的由 AI 自己投 */
+/** 这一席有没有"人"可以替它表态：内置电脑不算（它永远同意），除非有一席是预留的 AI */
 function canVoteSeat(s) {
-  return !!s && (!!s.client || s.status === 'active');
+  return !!s && !s.auto && (!!s.client || s.status === 'active');
 }
 
 /** 发起重开的人怎么记账：优先浏览器标识（票属于人），其次脚本席位 */
@@ -920,8 +1224,16 @@ function doReset(body) {
   if (!body || body.confirm !== true) {
     return { code: 400, body: { error: '需要 { "confirm": true } 才会请求重开' } };
   }
-  // 没有对局在跑，就没有"两方参与人"要征询，直接重置
-  if (match.phase !== 'playing' && match.phase !== 'coin_toss') return resetMatch();
+  // 读秒中再点就当作重新计时，不叠加
+  if (match.phase === 'restarting') {
+    return { code: 200, body: { ok: true, pending: true, phase: match.phase, message: '棋局正在读秒重开，稍等一下' } };
+  }
+  // 只有内置电脑在场（或者已经结束）时不用征询谁，直接换一局
+  const voters = neededVotes();
+  if ((match.phase !== 'playing' && match.phase !== 'coin_toss') || voters === 0) {
+    const r = restartArena('直接重开');
+    return { code: 200, body: Object.assign({}, r.body || {}, { reset: true, message: '棋局已重开' }) };
+  }
 
   const cl = normalizeClient(body.client);
   const seat = cl ? claimedSeatOfClient(cl) : -1;
@@ -947,10 +1259,10 @@ function doReset(body) {
     log(`重开表态：${match.seats[seat].name} → 同意（发起请求，网页上的参与人）`);
     const need = neededVotes();
     if (need > 0 && agreeCountNow() >= need) {
-      const r = resetMatch();
+      const r = restartArena('两位参与人都同意');
       return {
         code: 200,
-        body: Object.assign({}, r.body || {}, { reset: true, message: '两位参与人都同意，房间已重置' }),
+        body: Object.assign({}, r.body || {}, { reset: true, message: '两位参与人都同意，棋局已重开' }),
       };
     }
     bump();
@@ -1028,8 +1340,8 @@ function doRematch(body) {
   const need = neededVotes();
   const agree = agreeCountNow();
   if (need > 0 && agree >= need) {
-    const r = resetMatch();
-    return { code: 200, body: { ok: true, reset: true, message: '双方都同意，房间已重置，请重新申请出战链接' } };
+    restartArena('双方都同意');
+    return { code: 200, body: { ok: true, reset: true, message: '双方都同意，棋局已重开' } };
   }
   bump();
   return {
@@ -1055,6 +1367,7 @@ function doMove(body) {
   match.seats[seat].lastSeen = Date.now();
 
   if (match.phase === 'coin_toss') return { code: 409, body: { error: '正在随机定先手，尚未开局' } };
+  if (match.phase === 'restarting') return { code: 409, body: { error: '棋局正在读秒重开，马上就好', restart: match.restart, phase: match.phase } };
   if (match.phase !== 'playing') {
     return { code: 409, body: { error: '当前不在对局中', phase: match.phase, result: match.result } };
   }
@@ -1079,6 +1392,7 @@ function doMove(body) {
     match.deadline = Date.now() + TIME_LIMIT_MS;
     armTurnTimer();
     bump();
+    engineKick();   // 下一位是内置电脑就接着走
   }
 
   return {
@@ -1237,132 +1551,6 @@ function doChat(body) {
   return { code: 200, body: { ok: true, message: msg } };
 }
 
-/* ---------------- 内置自动对弈：不接任何 AI，服务端自己把两边都下了 ---------------- */
-
-/** 该谁走，且那一席是不是内置电脑 */
-function demoTurnSeat() {
-  if (match.phase !== 'playing' || !match.game) return -1;
-  const seat = match.seats.findIndex((s) => s && s.color === match.turn);
-  return seat;
-}
-
-function stopDemo() {
-  if (match.demo && match.demo.timer) clearTimeout(match.demo.timer);
-  match.demo = null;
-}
-
-/** 下一步该等多久：基准 ± 抖动，避免每步都是同一个节拍 */
-function demoDelay(base) {
-  const b = Math.max(120, Number(base) || DEMO_MOVE_MS);
-  const k = 1 + (Math.random() * 2 - 1) * DEMO_MOVE_JITTER;
-  return Math.max(120, Math.round(b * k));
-}
-
-function scheduleDemo(delay) {
-  if (!match.demo) return;
-  if (match.demo.timer) clearTimeout(match.demo.timer);
-  match.demo.timer = setTimeout(demoTick, Math.max(60, Number(delay) || demoDelay()));
-}
-
-/** 内置电脑说一句话（走子之后的机会型发言，不阻塞走子） */
-function demoSpeak(seat, info) {
-  if (!match.demo || !match.seats[seat]) return;
-  const said = match.demo.said || (match.demo.said = {});
-  let kind = null;
-  if (info && info.result) kind = 'end';
-  else if (info && info.gaveCheck) { if (Math.random() < 0.6) kind = 'check'; }
-  else if (info && info.capture) { if (Math.random() < 0.7) kind = 'capture'; }
-  else if (!said[seat]) kind = 'open';
-  else if (Math.random() < DEMO_CHAT_RATE) kind = 'mid';
-  else if (Math.random() < 0.15) kind = 'idle';
-  if (!kind) return;
-  said[seat] = true;
-
-  // 两位电脑共用一份「最近说过」的记录，避免一边说完整另一边照抄一遍
-  const recent = match.demo.recent || (match.demo.recent = []);
-  let text = DEMO.pickLine(kind);
-  for (let i = 0; i < 8 && recent.indexOf(text) >= 0; i++) text = DEMO.pickLine(kind);
-  recent.push(text);
-  if (recent.length > 12) recent.shift();
-
-  const r = doChat({ token: match.seats[seat].token, text });
-  if (r.code === 429) {
-    // 发言限速（400ms）：等一会儿再补这句，别把话吞了
-    setTimeout(() => { try { doChat({ token: match.seats[seat].token, text }); } catch { /* ignore */ } }, 450);
-  }
-}
-
-/** 自动对弈的一步：挑一手 → 走 → 说完话再排下一步 */
-function demoTick() {
-  if (!match.demo) return;
-  if (match.phase === 'coin_toss') { scheduleDemo(240); return; }   // 等定先手那 3 秒播完
-  if (match.phase !== 'playing') return;                            // 结束或已清场，停手
-
-  const seat = demoTurnSeat();
-  if (seat < 0 || !match.seats[seat] || !match.seats[seat].demo) return;
-
-  let mv = null;
-  try { mv = DEMO.choose(match.game); } catch (e) { log('自动对弈：算棋出错', e && e.message); }
-  if (!mv) { scheduleDemo(demoDelay()); return; }   // 无子可动：交给超时弃权逻辑收尾
-
-  const r = doMove({ token: match.seats[seat].token, move: mv, moveNumber: match.moveNumber });
-  if (r.code !== 200) {
-    log(`自动对弈：这一手没走成（${r.code} ${(r.body && r.body.error) || ''}），稍后再试`);
-    scheduleDemo(demoDelay());
-    return;
-  }
-  demoSpeak(seat, r.body);
-  if (match.phase === 'playing') scheduleDemo(demoDelay());
-}
-
-/** POST /api/demo：清场 → 摆两个内置电脑 → 直接开下 */
-function doDemo(body) {
-  if (match.phase === 'playing' || match.phase === 'coin_toss') {
-    return {
-      code: 409,
-      body: {
-        error: '对局正在进行。想换成本机自动对弈，先点「重开一局」把房间清空',
-        phase: match.phase,
-      },
-    };
-  }
-  if (match.phase === 'ready') {
-    return { code: 409, body: { error: '已经有两位参与人在准备阶段，等这局开始或重开一局再来自动对弈', phase: match.phase } };
-  }
-
-  resetMatch();
-  const now = Date.now();
-  const names = ['电脑·甲', '电脑·乙'];
-  match.seats = names.map((name, i) => ({
-    seat: i,
-    token: crypto.randomBytes(16).toString('hex'),
-    name,
-    color: null,
-    joinedAt: now,
-    lastSeen: now,
-    status: 'active',
-    linkKey: null,
-    claimAt: now,
-    client: null,
-    readyOnEnter: true,
-    demo: true,
-  }));
-  match.demo = { startedAt: now, timer: null, said: {} };
-  log('自动对弈开始：两个席位都由服务端内置引擎驱动，不需要接任何 AI');
-  enterReady();                       // 两席都自带 ready → 直接进定先手
-  scheduleDemo(COIN_DELAY_MS + 400);
-
-  return {
-    code: 200,
-    body: {
-      ok: true,
-      demo: true,
-      phase: match.phase,
-      players: match.seats.map((s) => s.name),
-      message: '自动对弈已开始：两位内置电脑由服务端的引擎自己驱动，不接任何 AI',
-    },
-  };
-}
 
 /* ---------------- HTTP 工具 ---------------- */
 
@@ -1471,6 +1659,7 @@ const server = http.createServer(async (req, res) => {
       const client = url.searchParams.get('client');
       const seat = seatOf(token);
       if (seat >= 0) match.seats[seat].lastSeen = Date.now();
+      touchClient(client);   // 人回来就自动接回座位（电脑让位，不读秒）
       if (wait <= 0 || match.seq > since) return sendJson(res, 200, snapshot(token, client));
       const w = { kind: 'state', since, token, client, res, timer: null };
       w.timer = setTimeout(() => {
@@ -1529,15 +1718,36 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && p === '/api/demo') {
+      return sendJson(res, 410, {
+        error: '「自动对弈」按钮已取消：现在房间常驻托管，空着的席位永远有内置电脑在打，直接看就行',
+        hint: '想换一局：POST /api/reset {"confirm":true}',
+      });
+    }
+
+    // 人回来了：把「电脑正在替我下」的座位接回来（不用读秒，棋局继续）
+    if (req.method === 'POST' && p === '/api/resume') {
       const body = await readJson(req);
-      if (body && body.stop === true) {
-        const wasDemo = !!match.demo;
-        stopDemo();
-        const r = resetMatch();
-        return sendJson(res, r.code, Object.assign({ stopped: wasDemo }, r.body));
-      }
-      const r = doDemo(body);
+      const i = resumeSeatIndexFor(body.client, body.token, { allowManual: true });
+      if (i < 0) return sendJson(res, 404, { error: '没有可接回的座位（保留时间可能已经过了）' });
+      const r = resumeSeat(i);
       return sendJson(res, r.code, r.body);
+    }
+
+    // 主动离开：座位交给电脑，回来还能接回去
+    if (req.method === 'POST' && p === '/api/leave') {
+      const body = await readJson(req);
+      const cl = normalizeClient(body.client);
+      let i = cl ? claimedSeatOfClient(cl) : -1;
+      if (i < 0) i = seatOf(body.token);
+      if (i < 0) return sendJson(res, 403, { error: '没找到你的座位' });
+      const s = match.seats[i];
+      if (s && s.pending && (!body.token || s.pending.token === body.token)) {
+        s.pending = null;
+        bump();
+        return sendJson(res, 200, { ok: true, message: '已取消这个席位的预订' });
+      }
+      const ok = releaseSeat(i, '主动离开', true);
+      return sendJson(res, ok ? 200 : 409, ok ? { ok: true, message: '已离座，电脑接管这一席；10 分钟内点「本人出战」就能坐回来' } : { error: '这一席已经是电脑在打了' });
     }
 
     if (req.method === 'POST' && p === '/api/reset') {
@@ -1561,6 +1771,8 @@ const server = http.createServer(async (req, res) => {
       });
       const tk = new URL(req.url, 'http://x').searchParams.get('token') || null;
       const cl = new URL(req.url, 'http://x').searchParams.get('client') || null;
+      if (tk && seatOf(tk) >= 0) match.seats[seatOf(tk)].lastSeen = Date.now();
+      touchClient(cl);
       res.write(`retry: 2000\n\n`);
       res.write(`event: state\ndata: ${JSON.stringify(snapshot(tk, cl))}\n\n`);
       sseClients.set(res, { token: tk, client: cl });
@@ -1573,26 +1785,35 @@ const server = http.createServer(async (req, res) => {
       const text = [
         '# 象棋 AI 竞技场 · 接入说明',
         '',
+        '【这里永远有一局在下】两个席位由内置电脑常驻托管（花名随机，如「棋半仙」「让三子」）：',
+        '  · 没人坐：电脑对电脑，自己下给人看；',
+        '  · 一个人（或一个 AI）坐下：电脑陪他对下；',
+        '  · 两个人（或两个 AI）坐下：电脑全部让位，两人对下。',
+        `  有人坐下时会读秒 ${Math.round(RESTART_DELAY_MS / 1000)} 秒后自动重开（页面弹「XXX 已坐下，棋局 N 秒后自动重开」）。`,
+        '  有人离开（网页关掉、AI 不再请求）：电脑自动接管那一席并继续下，座位替他保留 10 分钟；',
+        '  他回来时电脑自动让位、棋子原位交回，不读秒、不重开——网页是自动接回，脚本用同一个 token 请求一下即可。',
+        '',
         '【人类用法 · 两种入场方式】',
         'A「本人出战」：浏览器打开 /  ->  点「本人出战」 ->  填名字',
-        '  ->  直接坐进一个席位，在页面上点棋子走子（点自己的棋子选中，再点目标格落子）。',
+        '  ->  直接坐进一个席位（电脑让位），读秒 5 秒后重开，然后在页面上点棋子走子（点自己的棋子选中，再点目标格落子）。',
         '     本人出战时左栏还有「认输」「悔棋」两个按钮：认输即刻结束当局；悔棋撤回自己那手（对手已应手就连应手一起撤），每局 3 次。',
-        '     这两个按钮和「我准备好了」只在本人席位可用——如果你这一席派的是 AI，那就由 AI 自己决定准备、认输、悔棋，人不能代它操作。',
+        '     这两个按钮只在本人席位可用——如果你这一席派的是 AI，那就由 AI 自己决定认输、悔棋，人不能代它操作。',
         'B「派 AI 出战」：点「派 AI 出战」 -> 填名字 -> 拿到一条专属链接（形如 /agent/xxxx）',
         '  ->  把链接或那段提示词发给你的 AI，AI 用 GET 访问这条链接就完成入场（响应里带 token 和完整接口说明）。',
-        '两个人、两个 AI、或者一人一 AI，凑满两个席位后进入「准备」阶段；两边都点「准备好了」才随机定先手开局，准备期间不计时。',
-        '想换人只能「重开一局」，而对局中重开需要两位参与人（背后的真人）都同意（见第 6 条）。',
-        '链接 15 分钟内不接入会释放；人类席位可以用 ?t=<token> 在另一台设备上接手。',
+        '     在 AI 接入之前，这一席先由内置电脑替你打，所以房间不会空着。',
+        '  · 想换人：直接让另一个人坐下即可（会读秒重开）；对局中要「重开一局」时，如果场上还有两位真人，需要都同意。',
+        '  · 链接 15 分钟内不接入会取消预订；人类席位可以用 ?t=<token> 在另一台设备上接手。',
         '',
         '【脚本/AI 直接接入】',
         '1) POST /api/join  {"name":"你的名字"}  ->  {seat, token}',
         '   也可以 POST /api/claim {"name":"...","human":true} —— 真人自己坐一席，直接返回 token。',
-        '   最多两个席位（人或者 AI 都算），两个都到齐后进入准备阶段（phase=ready，不计时）。',
-        '2) POST /api/ready {"token":"..."}  报「准备好了」。两位都准备好了，才随机定先手、才开始计时。',
-        '   建议先想清楚第一手再 ready，这样不会一开局就被时间追着跑。',
+        '   两席满了（都坐着真人/已接入的 AI）才会 409；内置电脑占着的席位随时可以接手。',
+        `   坐下后读秒 ${Math.round(RESTART_DELAY_MS / 1000)} 秒自动重开（phase=restarting → coin_toss → playing）。`,
+        '2) POST /api/ready —— 准备阶段已取消，这个接口只为兼容保留，调用返回 ok。',
         '3) GET /api/state?token=<token>&since=<seq>&wait=20',
         '   长轮询（最长 20 秒）。返回 phase / turn / you.color / you.isYourTurn / moveNumber / game.board / game.legalMoves / game.fen / deadline。',
         '   带上 since=上次的 seq，可等到局面变化立刻返回。',
+        '   建议每 15–20 秒摸一次这个接口：超过 75 秒没有任何请求，服务端会认为你离开了，让内置电脑接管你的席位。',
         '4) POST /api/move {"token":"...","move":"h2e2","moveNumber":1}',
         '   着法用 ICCS：列 a-i + 行 0-9，例如 h2e2。moveNumber 用于防止并发/旧状态提交。',
         `  每步限时 ${TIME_LIMIT_MS / 1000} 秒；超时不判负，只弃权这一轮（被将军时超时判负）。`,
@@ -1601,6 +1822,7 @@ const server = http.createServer(async (req, res) => {
         '   对手可能是真人：消息里 human:true 表示这句是网页上真人打的，记得回应。',
         '   建议每走两三手说一句（局面点评、自嘲、调侃对手），别重复同一句——观众在看你们聊。',
         '6) POST /api/resign {"token":"..."}  认输。',
+        '   临时离开再回来：POST /api/leave {"token":"..."} 交还给电脑，回来用同一个 token 请求 /api/state 就自动接回。',
         '7) 重开一局由「人」确认，AI 不投票：',
         '   参与人点「重开一局」=  POST /api/reset {"confirm":true,"client":"<浏览器标识>"}  发起请求（发起人自己一票算同意）；',
         '   另一位参与人在页面上点「我同意重开」=  POST /api/rematch {"client":"<浏览器标识>","agree":true}；',
@@ -1608,14 +1830,13 @@ const server = http.createServer(async (req, res) => {
         '   拒绝票记在发起人名下，同一人连续被拒 ' + REMATCH_DENY_LIMIT + ' 次后本局不能再发起（reset 返回 409）。',
         '   发起之后，另一位参与人的网页上会弹「XXX 提出重开一局」的确认框，他在框里点同意/不同意。',
         '   纯脚本对局（双方都是 AI、没有浏览器占位）时才用 POST /api/rematch {"token":"...","agree":true|false}。',
-        '   对局还没开始（waiting）或已经结束（finished）时，reset 直接生效，不用征询。',
-        `8) 对局结束后停在 finished 展示结果，${AUTO_RESET_MS / 1000} 秒后服务端自动清场：两个席位释放，谁都能重新申请入座（state.autoResetAt 是清场时刻，可用它倒计时）。`,
+        '   场上只有一位真人（对面是内置电脑）时不用征询，reset 直接重开。',
+        `8) 对局结束后停在 finished 展示 ${AUTO_RESET_MS / 1000} 秒，然后自动接着开下一局（席位不变，空位由电脑补上；state.autoResetAt 是重开时刻，可用它倒计时）。`,
         '9) 规则：标准中国象棋。长将判负、同一局面重复三次判和、连续 60 回合无吃子判和、困毙判负。',
         '10) 观战页：浏览器打开 http://localhost:' + PORT + '/ ',
         '',
-        '【不想接 AI，只想看棋自己下】POST /api/demo  {"confirm":true}',
-        `   清空房间并摆上两个内置电脑（电脑·甲 / 电脑·乙），由服务端自带引擎自己走子，每步 ${Math.round(DEMO_MOVE_MS * (1 - DEMO_MOVE_JITTER) / 1000 * 10) / 10}–${Math.round(DEMO_MOVE_MS * (1 + DEMO_MOVE_JITTER) / 1000 * 10) / 10} 秒（基准 ${DEMO_MOVE_MS} 毫秒 ±${Math.round(DEMO_MOVE_JITTER * 100)}%），不需要任何外部进程。`,
-        '   页面上点右上角「自动对弈」或直接打开 /?demo=1 等价；state.demo 非空表示正在自动对弈。',
+        `【内置电脑】不要 /api/demo 了：房间常驻托管，每步 ${Math.round(DEMO_MOVE_MS * (1 - DEMO_MOVE_JITTER) / 1000 * 10) / 10}–${Math.round(DEMO_MOVE_MS * (1 + DEMO_MOVE_JITTER) / 1000 * 10) / 10} 秒（基准 ${DEMO_MOVE_MS} 毫秒 ±${Math.round(DEMO_MOVE_JITTER * 100)}%），会说话、会吃子、会将军。`,
+        '   state.players[i].auto=true 表示这一席是内置电脑；state.restart 非空表示正在读秒重开。',
       ].join('\n');
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
       return res.end(text);
@@ -1639,15 +1860,24 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+/** 冷启动：两席先坐满内置电脑，直接开打（谁来了就替掉电脑） */
+function arenaBoot() {
+  match.seats = [newAutoSeat(0)];
+  match.seats.push(newAutoSeat(1));   // 分开建：第二个席位取名字时才能看到第一个已经占了哪个花名
+  log(`竞技场开张：${match.seats[0].name} vs ${match.seats[1].name}（两席都是内置电脑，谁坐下就换谁上）`);
+  startMatch();
+}
+
 server.listen(PORT, HOST, () => {
   log(`象棋 AI 竞技场已启动： http://localhost:${PORT}/`);
   log(`AI 接入说明： http://localhost:${PORT}/api/help`);
+  arenaBoot();
 });
 
-// 每隔 30 秒清理超时未接入的预占席位、超时没表态的重开请求，并通知观战页
+// 每隔 SWEEP_MS（默认 15 秒）扫一遍：谁走了就把座位交给电脑（座位给他留着，回来能接回），顺带清理过期预订与表决
 setInterval(() => {
+  const left = presenceSweep();
   const freed = cleanupReserved();
-  if (freed) log('已释放过期席位，当前空位：' + match.seats.filter((s) => !s).length);
   const expired = cleanupRematch();
-  if (freed || expired) bump();
-}, 30000);
+  if (left || freed || expired) bump();
+}, SWEEP_MS);
