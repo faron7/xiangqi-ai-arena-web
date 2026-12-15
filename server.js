@@ -8,6 +8,8 @@
 
 const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
+const dgram = require('node:dgram');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const X = require('./lib/xiangqi');
@@ -15,6 +17,46 @@ const DEMO = require('./lib/demo-ai');
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
+
+/**
+ * 挑一个"手机扫得动"的局域网地址。
+ * 二维码是给手机扫的，而页面常常是用 localhost 打开的——localhost 编进码里手机必然打不开。
+ * 优先级：LAN_IP 环境变量 → 默认路由那块网卡（UDP connect 探测，不真的发包）→ 枚举内网 IPv4。
+ * 注意：机器上可能同时有热点/虚拟网卡的地址（Windows 热点固定 192.168.137.x），
+ * 所以不能只按网段挑，默认路由那块网卡才是真正连在局域网上的。
+ * @returns {string} 形如 192.168.1.20 的地址；一个都挑不到时返回空串
+ */
+function detectLanIp() {
+  const forced = String(process.env.LAN_IP || '').trim();
+  if (forced) return forced;
+
+  // 1) 默认路由：UDP connect 只做本地路由查表，不会发任何数据
+  try {
+    const probe = dgram.createSocket('udp4');
+    probe.connect(53, '223.5.5.5');
+    const addr = probe.address().address;
+    probe.close();
+    if (addr && !addr.startsWith('127.')) return addr;
+  } catch { /* 没网/被拦就往下走 */ }
+
+  // 2) 兜底：枚举内网 IPv4，跳过明显的虚拟网卡地址
+  const skip = (ip) => /^192\.168\.137\./.test(ip)      // Windows 移动热点
+    || /^192\.168\.56\./.test(ip)                       // VirtualBox 默认网段
+    || /^172\.1[7-9]\./.test(ip) || /^172\.2\d\./.test(ip) || /^172\.3[01]\./.test(ip);   // Docker 网桥
+  const found = [];
+  const nets = os.networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const nic of nets[name] || []) {
+      if (nic.family !== 'IPv4' || nic.internal) continue;
+      if (!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(nic.address)) continue;
+      if (skip(nic.address)) continue;
+      found.push(nic.address);
+    }
+  }
+  return found[0] || '';
+}
+const LAN_IP = detectLanIp();
+
 const TIME_LIMIT_MS = Number(process.env.TIME_LIMIT_MS || 60000);   // 每步限时；超时不判负，只弃权这一轮
 const COIN_DELAY_MS = Number(process.env.COIN_DELAY_MS || 3000);   // 定先手动画时长：名字快速轮换、越来越慢，3 秒后停在执红那一方
 const POLL_MAX_WAIT_S = 20;
@@ -42,6 +84,7 @@ const NAME_POOL = AUTO_NAMES.concat([
 ]);
 const RESTART_DELAY_MS = Number(process.env.RESTART_DELAY_MS || 5000);   // 有人坐下后「N 秒后自动重开」的读秒
 const RESUME_TTL_MS = Number(process.env.RESUME_TTL_MS || 10 * 60 * 1000); // 离开后座位替他保留多久（回来直接接回，不用读秒）
+const LEAVE_LOSE_MS = Number(process.env.LEAVE_LOSE_MS || 5 * 60 * 1000);   // 对局中离开超过这么久没回来：判负、棋局重开（两人都走了就判先走的那个）
 const HUMAN_GRACE_MS = Number(process.env.HUMAN_GRACE_MS || 12000);        // 网页断开的宽限：这么久没连回来才把座位交给电脑
 const AGENT_IDLE_MS = Number(process.env.AGENT_IDLE_MS || 75000);          // 脚本 AI 多久没动静算离开（长轮询 20 秒一次，留够余量）
 const SWEEP_MS = Math.max(200, Number(process.env.SWEEP_MS || 15000));     // 巡检间隔：查谁走了、清过期预订与表决
@@ -85,6 +128,13 @@ function log(...args) {
   console.log(`[${t}]`, ...args);
 }
 
+/** 把毫秒说成人话：够 1 分钟就说分钟，否则说秒（测试里把阈值调到 1.2 秒时文案才不至于写成"0 分钟"） */
+function fmtSpan(ms) {
+  const n = Math.max(0, Number(ms) || 0);
+  if (n >= 60000) return Math.round(n / 60000) + ' 分钟';
+  return Math.max(1, Math.round(n / 1000)) + ' 秒';
+}
+
 function snapshot(token, client) {
   const g = match.game ? match.game.snapshot() : null;
   const seat = typeof token === 'string' && token ? seatOf(token) : -1;
@@ -104,15 +154,25 @@ function snapshot(token, client) {
         seat: i,
         name: s.name,
         color: s.color,
-        status: s.status,          // reserved = 链接已发出、AI 还没接入；active = 已接入
+        // 预订（链接已发出、AI 还没接入）对外一律报 reserved：席位卡据此显示「待接入」，
+        // 页面也据此把这席算作"已占用"（服务端本来就不让新人坐进来）
+        status: s.pending ? 'reserved' : s.status,
         human: !!s.human,          // true = 真人坐在这里，直接在页面上走子
         auto: !!s.auto,            // true = 内置电脑（服务端自己驱动）
         mine: !!s.client && s.client === cl,   // 这一席是不是我这个浏览器坐的
+        // 这一席的接入链接（只回给创建它的那个浏览器）：关掉窗口再回来，还能凭它把二维码和网址重新调出来
+        linkKey: ((s.client && s.client === cl) || (s.pending && s.pending.client === cl))
+          ? (s.linkKey || (s.pending && s.pending.linkKey) || null)
+          : null,
         holding: !!(s.auto && s.resume),       // 电脑正在替某个人代坐（等他回来）
+        holdingName: (s.auto && s.resume) ? (s.resume.name || '') : '',   // 代坐的是谁（席位卡上写"电脑替 XXX 下着"）
+        leftAt: (s.auto && s.resume && s.resume.at) ? s.resume.at : null, // 他是什么时候离开的
+        leaveLoseAt: (s.auto && s.resume && s.resume.at) ? (s.resume.at + LEAVE_LOSE_MS) : null,  // 到这个点还没回来就判负
         joinedAt: s.joinedAt,
         lastSeen: s.lastSeen,
         claimAt: s.claimAt || null,
-        expiresAt: s.status === 'reserved' ? (s.claimAt + LINK_TTL_MS) : null,
+        // 预订席的到期时刻在 pending 里（seat.claimAt 只有正式席位才有）
+        expiresAt: s.pending ? (s.pending.claimAt + LINK_TTL_MS) : null,
         ready: !!match.ready[i],
       } : null,
     ),
@@ -125,6 +185,7 @@ function snapshot(token, client) {
     startedAt: match.startedAt,
     finishedAt: match.finishedAt,
     autoResetAt: match.autoResetAt,   // 结束后自动清场的时刻；>0 时页面显示倒计时
+    leaveLoseMs: LEAVE_LOSE_MS,      // 离开多久判负（页面拿它显示"还剩几分钟"）
     // 有人坐下后的读秒：页面据此弹「XXX 已坐下，棋局 N 秒后自动重开」
     restart: match.restart
       ? {
@@ -283,7 +344,8 @@ function armAutoReset() {
     autoResetTimer = null;
     if (match.phase !== 'finished' || !match.autoResetAt) return;
     if (Date.now() < match.autoResetAt - 10) { armAutoReset(); return; }
-    log('上一局已展示完，自动开下一局（席位不变，空位由电脑补上）');
+    log('上一局已展示完，自动开下一局（所有人都离座，两席交回内置电脑）');
+    vacateAllSeats('上一局结束');   // 一局打完就清场：不管人、AI，都不把席位带进新的一局
     restartArena('上一局结束');
   }, remain + 25);
 }
@@ -340,7 +402,9 @@ function ensureAutoSeats() {
   }
 }
 
-/** 「电脑正在替我下」的座位：按浏览器标识 / token 认回 */
+/** 「电脑正在替我下」的座位：按浏览器标识 / token 认回
+ *  认回的三条路：① 记录挂在浏览器上（真人席）② 挂在 token 上（外部 AI 席）③ 记录里记着是哪个浏览器派出去的 AI
+ */
 function resumeSeatIndexFor(client, token, opts) {
   const now = Date.now();
   const allowManual = !!(opts && opts.allowManual);   // 主动离座的座位只在本人明确要坐回来时才还给他
@@ -349,7 +413,9 @@ function resumeSeatIndexFor(client, token, opts) {
   const keyT = token ? 't:' + token : '';
   return match.seats.findIndex((s) => s && s.auto && s.resume
     && s.resume.until > now
-    && ((keyC && s.resume.key === keyC) || (keyT && s.resume.key === keyT))
+    && ((keyC && s.resume.key === keyC)
+      || (keyT && s.resume.key === keyT)
+      || (cl && s.resume.client === cl))
     && (allowManual || s.resume.auto !== false));
 }
 
@@ -426,13 +492,17 @@ function releaseSeat(i, why, explicit) {
 /** 新人坐下的坐席分配：只找空着的电脑席；别人的预订（未过期）不抢，过期了才顶掉 */
 function seatForNewcomer() {
   const now = Date.now();
-  let i = [0, 1].find((k) => match.seats[k] && match.seats[k].auto && !match.seats[k].pending);
-  if (i !== undefined) return i;
-  // 整席都被预订占着：只有过期的预订才让出来
-  i = [0, 1].find((k) => match.seats[k] && match.seats[k].auto && match.seats[k].pending
-    && now - match.seats[k].pending.claimAt > LINK_TTL_MS);
+  // 能坐的席：电脑席；且没有被别人预订；也不在"等他回来"的保留期里（保留期一过就让出来）
+  const available = (k) => {
+    const s = match.seats[k];
+    if (!s || !s.auto) return false;
+    if (s.pending && now - s.pending.claimAt <= LINK_TTL_MS) return false;
+    if (s.resume && s.resume.until > now) return false;
+    return true;
+  };
+  let i = [0, 1].find(available);
   if (i !== undefined) {
-    log(`座位 ${i} 的预订已过期（${match.seats[i].pending.name} 一直没接入），让给新人`);
+    if (match.seats[i].pending) log(`座位 ${i} 的预订已过期（${match.seats[i].pending.name} 一直没接入），让给新人`);
     return i;
   }
   return -1;
@@ -467,6 +537,19 @@ function launchLineup() {
   match.restart = null;
   ensureAutoSeats();
   startMatch();
+}
+
+/**
+ * 清场：人、AI、电脑全部离座，两席重新交回内置电脑（换两个新花名）。
+ * 用在"一局真的打完了，要开下一局"的时候（对局结束、认输、离开判负）。
+ * 注意：有人刚坐下触发的那次读秒重开**不清场**——那位刚坐下的人得留在座位上，否则刚坐就被踢了。
+ */
+function vacateAllSeats(why) {
+  const before = [0, 1].map((i) => (match.seats[i] && match.seats[i].name) || '').filter(Boolean);
+  match.seats = [newAutoSeat(0), newAutoSeat(1)];
+  if (match.seats[0].name === match.seats[1].name) match.seats[1].name = pickAutoName(match.seats[0].name);
+  match.ready = [true, true];
+  log(`清场（${why}）：${before.length ? before.join('、') + ' 全部离座' : '本来就没人在座'}，两席交回内置电脑`);
 }
 
 /** 立刻换一局（席位原样，空位补电脑）：重开按钮、上一局结束后的自动续摊都走这里 */
@@ -644,19 +727,61 @@ function normalizeName(raw) {
     .slice(0, NAME_MAX_LEN);
 }
 
-/** 释放超时未接入的预占席位 */
-/** 释放超时没接入的「派 AI」预订（座位本身仍由电脑在打，不影响棋局） */
+/**
+ * 清理两类"占着但没用"的记录：
+ * ① 超时没接入的「派 AI」预订（座位本身仍由电脑在打，不影响棋局）
+ * ② 过期的「代坐保留」——保留期一过，这一席就该回到普通电脑席，不能再挂着"代坐"的牌子
+ * ③ 对局中离开太久没回来：判他负（两人都走了就判先走的那个），棋局照常收尾
+ */
 function cleanupReserved() {
   let changed = false;
+  const now = Date.now();
   for (let i = 0; i < 2; i++) {
     const s = match.seats[i];
-    if (s && s.pending && Date.now() - s.pending.claimAt > LINK_TTL_MS) {
+    if (s && s.pending && now - s.pending.claimAt > LINK_TTL_MS) {
       log(`出战链接超时未接入，取消座位 ${i} 的预订（${s.pending.name}）`);
       s.pending = null;
       changed = true;
     }
+    if (s && s.auto && s.resume && s.resume.until <= now) {
+      log(`座位 ${i} 的代坐保留期已过（${s.resume.name} 没回来），这一席回到普通电脑席`);
+      s.resume = null;
+      changed = true;
+    }
   }
+  if (checkLeaveForfeit()) changed = true;
   return changed;
+}
+
+/**
+ * 离开判负：对局进行中，有人（或 AI）离开超过 LEAVE_LOSE_MS（默认 5 分钟）没回来，判他输。
+ * - 一个人走：他输，对手赢（对手可能已经由电脑代打，算那一方赢）
+ * - 两个人都走：判"先离开的那个人"输，另一个算赢——这样棋局有个明确结论，不会无限挂着
+ * @returns {boolean} 有没有真的判掉一局
+ */
+function checkLeaveForfeit() {
+  if (match.phase !== 'playing' || !match.game) return false;
+  const now = Date.now();
+  let loserSeat = -1;
+  let loserLeftAt = Infinity;
+  for (let i = 0; i < 2; i++) {
+    const s = match.seats[i];
+    if (!s || !s.auto || !s.resume || !s.resume.at) continue;   // 只有"电脑代坐"的席才有离开记录
+    if (now - s.resume.at < LEAVE_LOSE_MS) continue;
+    if (s.resume.at < loserLeftAt) { loserLeftAt = s.resume.at; loserSeat = i; }
+  }
+  if (loserSeat < 0) return false;
+
+  const loser = match.seats[loserSeat];
+  const name = loser.resume.name || loser.name;
+  const side = loser.color;
+  const span = fmtSpan(LEAVE_LOSE_MS);
+  const bothAway = match.seats.every((s) => s && s.auto && s.resume);
+  const reason = bothAway
+    ? `${name}（${X.sideName(side)}）是最先离开的一方，离开超过 ${span}未归，判负`
+    : `${name}（${X.sideName(side)}）离开超过 ${span}未归，判负`;
+  finishMatch('leave', X.other(side), reason);
+  return true;
 }
 
 /** 两席都到齐（现在永远成立：空位一直有电脑补） */
@@ -1041,6 +1166,24 @@ function copyText() {
 </html>`;
 }
 
+/**
+ * 只返回「复制给 AI 的话」，不激活席位（?prompt=1）
+ * 页面上「复制接入说明」按钮用它：同一段话，纯文本，拿去粘给 AI 就能开工。
+ */
+function sendAgentPrompt(key, req, res) {
+  const seatIdxByLink = match.seats.findIndex((s) => s && s.linkKey === key);
+  const pendingIdx = match.seats.findIndex((s) => s && s.pending && s.pending.linkKey === key);
+  const idx = seatIdxByLink >= 0 ? seatIdxByLink : pendingIdx;
+  if (idx < 0) {
+    return sendJson(res, 404, { error: '这条链接已经失效了（可能席位被重置，或链接已过期）。请到观战页重新申请一个。' });
+  }
+  const s = match.seats[idx];
+  const who = seatIdxByLink >= 0 ? s : s.pending;
+  const text = buildInstructions({ name: who.name, token: who.token, seat: idx, base: baseUrlOf(req) });
+  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+  return res.end(text);
+}
+
 /** AI 访问专属链接：把预占席位激活，返回 token 与完整说明 */
 function doAgentEntry(key, req, res) {
   const seatIdxByLink = match.seats.findIndex((s) => s && s.linkKey === key);
@@ -1114,7 +1257,12 @@ function doAgentEntry(key, req, res) {
   });
 }
 
-/** 这次请求像是「人拿浏览器扫的码」吗（AI 客户端一般没有 UA，或者 UA 里带 python/curl/node） */
+/**
+ * 这次请求像是「人拿浏览器扫的码」吗
+ * 判据只有 UA：带 Mozilla/Chrome/Firefox/Safari/Edg/OPR/MicroMessenger 之一就算浏览器。
+ * 其余一律当 AI——**包括完全没带 UA 的请求**（Node 的 fetch 就不带 UA），这样 AI 扫码能直接入场；
+ * 真正的浏览器一定带 UA，所以实际不会把手机误判成 AI。
+ */
 function looksLikeBrowser(req) {
   const ua = String(req.headers['user-agent'] || '');
   if (!ua) return false;
@@ -1739,6 +1887,15 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, phase: match.phase, seq: match.seq });
     }
 
+    // 页面的扫码弹层要知道"手机该用什么地址进来"：返回本机局域网 IP 与拼好的 base
+    if (req.method === 'GET' && p === '/api/lan') {
+      return sendJson(res, 200, {
+        ip: LAN_IP,
+        port: PORT,
+        base: LAN_IP ? `http://${LAN_IP}:${PORT}` : '',
+      });
+    }
+
     if (req.method === 'POST' && p === '/api/join') {
       const body = await readJson(req);
       const r = doJoin(body.name, body.client || url.searchParams.get('client'), body.ready);
@@ -1760,6 +1917,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p.startsWith('/agent/')) {
       const key = p.slice('/agent/'.length).replace(/[^A-Za-z0-9_-]/g, '');
       if (!key) return sendJson(res, 400, { error: '链接格式不对，缺少接入关键字' });
+      // ?prompt=1 只要那段「复制给 AI 的话」，不做接入动作：页面上的「复制接入说明」用它，
+      // 免得有人只想复制一段文字，却把预占的席位提前激活成"接了 AI 却没人下"
+      if (url.searchParams.get('prompt') === '1') return sendAgentPrompt(key, req, res);
       return doAgentEntry(key, req, res);
     }
 

@@ -486,17 +486,33 @@ body {
   font-size: 13.5px;
   color: #cfd8e3;
 }
-.restart-count {
-  display: inline-block;
-  min-width: 22px;
-  font-size: 21px;
-  color: #ffd465;
-  vertical-align: -2px;
+/* 读秒大数字：5、4、3、2、1，每跳一格轻微放大一下 */
+.restart-num-wrap {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+  margin: 10px 0 6px;
 }
-.restart-tip {
-  margin: 10px 0 0;
-  font-size: 12px;
-  color: #8d9aa9;
+.restart-num {
+  display: inline-block;
+  min-width: 1.4em;
+  font-size: clamp(54px, 13vw, 76px);
+  font-weight: 900;
+  line-height: 1;
+  color: #ffd465;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 6px 22px rgba(255, 200, 70, .35);
+}
+.restart-num.ticks { animation: restart-tick .32s ease-out; }
+.restart-unit {
+  font-size: 15px;
+  font-weight: 700;
+  color: #cfd8e3;
+}
+@keyframes restart-tick {
+  0% { transform: scale(1.28); opacity: .45; }
+  100% { transform: scale(1); opacity: 1; }
 }
 
 .vote-btn {
@@ -814,6 +830,11 @@ body {
   outline: none;
 }
 .field input:focus { border-color: rgba(201, 162, 39, .7); box-shadow: 0 0 0 3px rgba(201, 162, 39, .12); }
+
+/* 选中文字：浏览器默认在深色页面上给一块浅灰底，浅色字压上去几乎看不清（名字框一打开就全选，最容易撞上），
+   统一换成金底深字 */
+::selection { background: rgba(201, 162, 39, .55); color: #0b0f14; }
+.field input::selection { background: rgba(201, 162, 39, .55); color: #0b0f14; }
 
 /* 名字输入 + 「换一个」：名字从名字池里随机抽，场上不允许重名 */
 .field span.name-row { display: flex; gap: 8px; margin-bottom: 0; }

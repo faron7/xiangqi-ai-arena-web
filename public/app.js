@@ -616,23 +616,38 @@
       var iAmHere = mineSeat || (myClaim && p.human);   // 本人坐在这儿（哪怕没带 ?t=token）
       var isAuto = !!p.auto;
       var holding = isAuto && !!p.holding;
+      var colorTag = p.color ? colorName(p.color) : (p.human ? '真人' : 'AI');
+      // 顺序有讲究：预订席虽然此刻是电脑在打（auto=true），但要先说「待接入」，
+      // 不然观众会以为这一席还空着、能坐
       var sub;
-      if (isAuto) {
-        sub = '座位 ' + i + ' · ' + (holding ? '电脑替你下着（你回来就交回）' : '内置电脑');
-      } else if (reserved) {
-        sub = '座位 ' + i + ' · 等待接入';
+      var tagText;
+      if (reserved) {
+        sub = '座位 ' + i + ' · 预订已发出，等 AI 接入（电脑先顶着）';
+        tagText = '待接入';
+      } else if (isAuto) {
+        if (holding) {
+          // 代坐席：把"离开了多久 / 还有多久判负"写清楚，观众才知道这一局为什么突然判负
+          var awayMin = p.leftAt ? Math.floor((Date.now() + clockOffset - p.leftAt) / 60000) : 0;
+          var leftMin = p.leaveLoseAt ? Math.max(0, Math.ceil((p.leaveLoseAt - (Date.now() + clockOffset)) / 60000)) : 0;
+          var awayText = awayMin >= 1 ? ('离开 ' + awayMin + ' 分钟') : '刚离开';
+          sub = '座位 ' + i + ' · 电脑替 ' + (p.holdingName || '他') + ' 下着 · ' + awayText +
+            '，再不回来 ' + leftMin + ' 分钟判负';
+          tagText = '代坐';
+        } else {
+          sub = '座位 ' + i + ' · 内置电脑';
+          tagText = '电脑';
+        }
       } else if (iAmHere) {
         sub = '座位 ' + i + ' · 就是你';
+        tagText = '你 · ' + colorTag;
       } else if (myClaim) {
         sub = '座位 ' + i + ' · 你派出的 AI';
+        tagText = colorTag;
       } else {
         sub = '座位 ' + i + ' · ' + (p.human ? '真人' : 'AI');
+        tagText = colorTag;
       }
-      var colorTag = p.color ? colorName(p.color) : (p.human ? '真人' : 'AI');
-      var tagText = isAuto
-        ? (holding ? '代坐' : '电脑')
-        : (reserved ? '待接入' : (iAmHere ? '你 · ' + colorTag : colorTag));
-      card.classList.toggle('auto-seat', isAuto);
+      card.classList.toggle('auto-seat', isAuto && !reserved);
       card.innerHTML =
         '<div class="avatar ' + c + '">' + esc(p.name.slice(0, 1)) + '</div>' +
         '<div class="pinfo"><strong>' + esc(p.name) + '</strong>' +
@@ -645,8 +660,7 @@
     var text = '等待中';
     var cls = '';
     if (s.phase === 'restarting') {
-      var left = s.restart ? Math.max(1, Math.ceil(s.restart.leftMs / 1000)) : 0;
-      text = 'N 秒后开局'.replace('N', left);
+      text = restartLeftSecs() + ' 秒后开局';
       cls = 'coin';
     } else if (s.phase === 'waiting') {
       var n = (s.players || []).filter(Boolean).length;
@@ -665,29 +679,61 @@
     phaseBadge.className = 'phase-badge ' + cls;
   }
 
-  /* 有人坐下：中间弹一条「XXX 已坐下，棋局 N 秒后自动重开」+ 倒计时 */
+  /* 有人坐下：中间弹一条「XXX 已坐下」+ 大大的秒数倒计时（5、4、3、2、1） */
+  var restartDeadline = 0;   // 读秒结束的时刻，换到本地时间轴，秒数在本地自己跳
+
+  function syncRestartDeadline(s) {
+    restartDeadline = (s && s.restart)
+      ? (Number(s.restart.at) || (Date.now() + clockOffset + (s.restart.leftMs || 0)))
+      : 0;
+  }
+
+  function restartLeftSecs() {
+    if (!restartDeadline) return 0;
+    return Math.max(0, Math.ceil((restartDeadline - (Date.now() + clockOffset)) / 1000));
+  }
+
+  function updateRestartNum() {
+    var num = document.getElementById('restartNum');
+    if (!num) return;
+    var txt = String(restartLeftSecs());
+    // 顶栏那行「N 秒后自动重开」、徽标「N 秒后开局」也一起跟着跳，别让它们停在第一帧
+    var inline = turnInfo.querySelector('[data-restart-left]');
+    if (inline && inline.textContent !== txt) inline.textContent = txt;
+    if (phaseBadge && state && state.phase === 'restarting') {
+      var badge = txt + ' 秒后开局';
+      if (phaseBadge.textContent !== badge) phaseBadge.textContent = badge;
+    }
+    if (num.textContent === txt) return;      // 数字没变就别动，免得每 90ms 重播动画
+    num.textContent = txt;
+    // 重播一次缩放动画：摘类 → 强制重排 → 挂回去
+    num.classList.remove('ticks');
+    void num.offsetWidth;
+    num.classList.add('ticks');
+  }
+
   function renderRestart(s) {
     var mask = document.getElementById('restartMask');
     var title = document.getElementById('restartTitle');
     var sub = document.getElementById('restartSub');
     if (!mask) return;
-    if (!s || !s.restart) { mask.hidden = true; return; }
+    if (!s || !s.restart) { mask.hidden = true; restartDeadline = 0; return; }
+    syncRestartDeadline(s);
     mask.hidden = false;
-    var secs = Math.max(1, Math.ceil((s.restart.leftMs || 0) / 1000));
     var who = s.restart.name || '';
     title.textContent = who ? ('「' + who + '」已坐下') : '棋局即将重开';
-    sub.innerHTML = '棋局 <b class="restart-count">' + secs + '</b> 秒后自动重开，' +
-      (s.restart.human ? '电脑让位，' : '') + '换上新阵容接着下';
+    if (sub) sub.textContent = '后自动重开，' + (s.restart.human ? '电脑让位，' : '') + '换上新阵容接着下';
+    updateRestartNum();
   }
 
   function renderTurn(s) {
     var iAmSeated = !!(s.you && s.you.seat != null);
     if (s.phase === 'restarting') {
-      var left = s.restart ? Math.max(1, Math.ceil(s.restart.leftMs / 1000)) : 0;
+      var left = restartLeftSecs();
       turnInfo.innerHTML = '<span class="dot"></span>' +
         (s.restart && s.restart.name
-          ? '「' + esc(s.restart.name) + '」已坐下 · <strong>' + left + ' 秒后自动重开</strong>'
-          : '棋局即将重开 · <strong>' + left + ' 秒</strong>');
+          ? '「' + esc(s.restart.name) + '」已坐下 · <strong><span data-restart-left>' + left + '</span> 秒后自动重开</strong>'
+          : '棋局即将重开 · <strong><span data-restart-left>' + left + '</span> 秒</strong>');
       return;
     }
     if (s.phase === 'waiting') {
@@ -922,13 +968,13 @@
     }
   }
 
-  // 结束后自动续摊的倒计时：告诉观众多久后自动开下一局（席位不变）
+  // 结束后自动续摊的倒计时：告诉观众多久后自动开下一局（这一局打完就清场，所有人和 AI 都离座）
   function updateAutoResetTip() {
     var tip = document.getElementById('autoResetTip');
     if (!tip || !state || !state.autoResetAt) return;
     var left = Math.max(0, Math.ceil((state.autoResetAt - (Date.now() + clockOffset)) / 1000));
     var text = left > 0
-      ? '　·　' + left + ' 秒后自动开下一局（还是这两位）'
+      ? '　·　' + left + ' 秒后自动开下一局，双方离座，两席换回内置电脑'
       : '　·　正在开下一局…';
     if (tip.textContent !== text) tip.textContent = text;
   }
@@ -1095,6 +1141,7 @@
   }
 
   function tickClock() {
+    if (state && state.phase === 'restarting') updateRestartNum();   // 读秒数字靠本地时钟跳，不等服务端推送
     if (state && state.phase === 'finished' && state.autoResetAt) updateAutoResetTip();
     if (!state || state.phase !== 'playing' || !state.deadline) {
       clockFill.style.width = '0%';
@@ -1129,6 +1176,7 @@
 
     state = s;
     clockOffset = (s.serverTime || Date.now()) - Date.now();
+    syncRestartDeadline(s);   // 先把读秒到期时刻换到本地时间轴，后面的渲染都用它算秒数
     prevPhase = s.phase;
 
     // 黑方视角：这一席执黑时把棋盘转 180°，黑棋永远在下方。观战席（没占座）默认红方视角。
@@ -1353,9 +1401,12 @@
     if (qt) saveToken(qt);
   } catch (e) { /* ignore */ }
 
-  // 只有"真人/接入的 AI"才占座；内置电脑占着的席位随时可以接手
+  // 数「已经坐实的席位」：真人和已接入的 AI 算，**已经发出去、还没接入的预订（status=reserved）也算**
+  // ——预订占着的那一席，服务端同样不让人再坐（只有过期才放出来），页面口径要跟它一致，否则会显示"还有空位"却坐不进去
   function seatsTaken() {
-    return ((state && state.players) || []).filter(function (p) { return p && !p.auto; }).length;
+    return ((state && state.players) || []).filter(function (p) {
+      return p && (!p.auto || p.status === 'reserved');
+    }).length;
   }
 
   function updateClaimBtn() {
@@ -1369,13 +1420,17 @@
     }
     var mineSeat = mine != null ? ((state && state.players) || [])[mine] : null;
 
-    // 这个浏览器已经占了一席：可能是本人坐的，也可能是它派出去的那个 AI
+    // 这个浏览器已经占了一席：本人坐的那种没得点；派出去的那个 AI，点一下能把接入信息（二维码 + 网址）重新调出来
     if (mine != null && mineSeat) {
-      joinBtn.disabled = true;
-      joinBtn.textContent = mineSeat.human ? ('你已在座位 ' + mine) : ('你派出的 AI 在座位 ' + mine);
-      joinBtn.title = mineSeat.human
-        ? '你就坐在座位 ' + mine + '，想换人要先等这一局结束或离座'
-        : '这个浏览器已经给「' + mineSeat.name + '」占了座位 ' + mine + '，一个浏览器只能占一个席位';
+      if (mineSeat.human) {
+        joinBtn.disabled = true;
+        joinBtn.textContent = '你已在座位 ' + mine;
+        joinBtn.title = '你就坐在座位 ' + mine + '，想换人要先等这一局结束或离座';
+      } else {
+        joinBtn.disabled = false;
+        joinBtn.textContent = 'AI 在座位 ' + mine + ' · 接入信息';
+        joinBtn.title = '「' + mineSeat.name + '」占着座位 ' + mine + '，点一下能再看一遍它的接入二维码和网址';
+      }
       return;
     }
 
@@ -1506,8 +1561,8 @@
     });
   }
 
-  // 「生成 AI 对战文本」：席位先占好（随机花名），拿链接 + 给 AI 的话
-  function requestAiText() {
+  // 「生成 AI 接入链接」：席位先占好（随机花名），弹出这条专属链接的二维码 + 网址
+  function requestAiLink() {
     var aiBtn = document.getElementById('claimAi');
     aiBtn.disabled = true;
     var idle = aiBtn.textContent;
@@ -1527,18 +1582,12 @@
         claimErr.hidden = false;
         return;
       }
-      document.getElementById('claimHome').hidden = true;
-      document.getElementById('claimForm').hidden = true;
-      document.getElementById('claimResult').hidden = false;
-      document.getElementById('claimOkText').textContent =
-        '「' + res.body.name + '」的席位已经占好（座位 ' + res.body.seat + '），还剩 ' + res.body.remainingSeats + ' 席。';
-      document.getElementById('claimLink').textContent = res.body.link;
-      document.getElementById('claimQrLink').textContent = res.body.link;
-      document.getElementById('claimPrompt').textContent = res.body.prompt;
-      claimLinkValue = res.body.link;
-      setLinkForm(linkForm, false);
-      document.getElementById('claimExpire').textContent =
-        '链接 15 分钟内必须接入，过期会自动释放席位。AI 一接入就开始读秒（5 秒）重开。';
+      showClaimResult({
+        name: res.body.name,
+        seat: res.body.seat,
+        link: res.body.link,
+        remainingSeats: res.body.remainingSeats,
+      });
     }).catch(function () {
       aiBtn.disabled = false;
       aiBtn.textContent = idle;
@@ -1550,12 +1599,9 @@
   /* ---------------- 接入信息：接口文字 / 二维码 ---------------- */
 
   // 两种形态，记住上次选的那个（本次选二维码，下次默认还是二维码）
-  var linkForm = 'text';
-  try { if (localStorage.getItem('xq_link_form') === 'qr') linkForm = 'qr'; } catch (e) { /* ignore */ }
   var claimLinkValue = '';
+  var claimPromptCache = '';        // 「复制接入说明」拿到的那段话，同一条链接只取一次
   var claimQrCanvas = document.getElementById('claimQr');
-  var linkTextPane = document.getElementById('linkTextPane');
-  var linkQrPane = document.getElementById('linkQrPane');
   var qrNote = document.getElementById('qrNote');
 
   function qrPixelSize() {
@@ -1576,10 +1622,10 @@
       window.XqQR.draw(claimQrCanvas, claimLinkValue, { ecl: 'M', size: qrPixelSize(), quiet: 3 });
       if (isLocalHost(claimLinkValue)) {
         qrNote.className = 'qr-note warn';
-        qrNote.textContent = '这张码里是本机地址（localhost），手机扫了打不开。想让手机接入，先用电脑的局域网 IP 打开本站（例如 192.168.1.x:8080），再生成一次。';
+        qrNote.textContent = '这条链接里是本机地址（localhost），AI 在别的机器上打不开。想给别的机器用，先用电脑的局域网 IP 打开本站（例如 192.168.1.x:8080），再生成一次。';
       } else {
         qrNote.className = 'qr-note';
-        qrNote.textContent = '扫码后打开的就是这条接入链接：手机浏览器能直接看接入页，AI 客户端扫码后也能拿到地址和 token。';
+        qrNote.textContent = '把这条网址交给 AI 就行：它打开就能拿到 token、接口说明和整段下棋指令。';
       }
     } catch (err) {
       qrNote.className = 'qr-note warn';
@@ -1587,21 +1633,84 @@
     }
   }
 
-  // 扫码首页的二维码：里面是一条通用入口 /j，手机浏览器扫了进游戏、AI 扫了当场入座
+  // 填「AI 接入信息」这一屏：上面二维码，下面网址。生成时和事后重新打开都走这里。
+  function showClaimResult(body) {
+    document.getElementById('claimHome').hidden = true;
+    document.getElementById('claimForm').hidden = true;
+    document.getElementById('claimResult').hidden = false;
+    var left = typeof body.remainingSeats === 'number' ? body.remainingSeats : null;
+    document.getElementById('claimOkText').textContent =
+      '「' + body.name + '」的席位已经占好（座位 ' + body.seat + '）' +
+      (left != null ? '，还剩 ' + left + ' 席。' : '。');
+    claimLinkValue = body.link;
+    claimPromptCache = '';
+    document.getElementById('claimQrLink').textContent = body.link;
+    renderQr();
+    document.getElementById('claimExpire').textContent =
+      '链接 15 分钟内必须接入，过期会自动释放席位。AI 一接入就开始读秒，读完自动重开。';
+  }
+
+  // 关掉窗口之后又想把接入信息找回来：这一席是「我派出去的 AI」时，顶栏按钮直接调出同一屏（链接由服务端随状态回给本人）
+  function openAgentInfo(seatIdx) {
+    var seat = ((state && state.players) || [])[seatIdx];
+    if (!seat || !seat.linkKey) { flash('这一席没有可查看的接入链接'); return; }
+    showClaimResult({
+      name: seat.name,
+      seat: seatIdx,
+      link: joinBaseUrl() + '/agent/' + seat.linkKey,
+      remainingSeats: Math.max(0, 2 - seatsTaken()),
+    });
+  }
+
+  // 扫码首页的二维码：里面是一条通用入口 /j（浏览器扫了进页面弹名字框，AI 扫了当场入座）
+  // 地址不能直接用 location.origin：页面常常是拿 localhost 打开的，那码手机扫了必然打不开。
+  // 所以向服务端要一个局域网地址（/api/lan），手机和电脑在同一个网段时就能扫进来。
   var joinQrCanvas = document.getElementById('joinQr');
   var joinQrNote = document.getElementById('joinQrNote');
-  var joinUrl = location.origin + '/j';
+  var lanInfo = null;        // { ip, port, base }，取到之前先按当前页面地址凑合
+  var lanLoaded = false;
+
+  function isLoopbackHost(host) {
+    return host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' ||
+      host === '::1' || host === '[::1]';
+  }
+
+  // 同一个 /24 才算"一个网段"：A 类地址只比前 8 位、B 类前 16 位、C 类前 24 位
+  function sameSubnet(host, ip) {
+    var a = String(host || '').split('.');
+    var b = String(ip || '').split('.');
+    if (a.length !== 4 || b.length !== 4) return false;
+    var maskLen = Number(a[0]) === 10 ? 1 : (Number(a[0]) === 172 ? 2 : 3);
+    for (var i = 0; i < maskLen; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  // 码里到底该写哪个地址：本机打开的（localhost）就换成局域网地址，用局域网地址打开的就照旧
+  function joinBaseUrl() {
+    if (isLoopbackHost(location.hostname) && lanInfo && lanInfo.base) return lanInfo.base;
+    return location.origin;
+  }
 
   function renderJoinQr() {
-    document.getElementById('joinQrLink').textContent = joinUrl;
-    if (!window.XqQR) return;
+    var url = joinBaseUrl();
+    document.getElementById('joinQrLink').textContent = url + '/j';
+    if (!window.XqQR) { joinQrNote.className = 'qr-note warn'; joinQrNote.textContent = '二维码脚本没加载出来，直接复制下面的链接发给对方也行。'; return; }
     try {
-      window.XqQR.draw(joinQrCanvas, joinUrl, { ecl: 'M', size: qrPixelSize(), quiet: 3 });
-      if (isLocalHost(joinUrl)) {
+      window.XqQR.draw(joinQrCanvas, url + '/j', { ecl: 'M', size: qrPixelSize(), quiet: 3 });
+      var host = location.hostname;
+      var loop = isLoopbackHost(host);
+      joinQrNote.className = 'qr-note';
+      if (loop && lanInfo && lanInfo.base) {
+        // 正常情况：本机页面 + 有局域网地址 → 码里是局域网地址，手机直接扫
+        joinQrNote.textContent = '二维码里是本机局域网地址 ' + lanInfo.base + '，手机连同一个局域网就能扫进来。';
+      } else if (loop) {
         joinQrNote.className = 'qr-note warn';
-        joinQrNote.textContent = '这张码里是本机地址（localhost），手机扫了打不开。想让手机进来，先用电脑的局域网 IP 打开本站（例如 192.168.1.x:8080），再点一次「参与对战」。';
+        joinQrNote.textContent = '这张码里是本机地址（localhost），手机扫了打不开。可以先设环境变量 LAN_IP=你的局域网IP 再启动，或直接用下方按钮参与对战。';
+      } else if (lanInfo && lanInfo.ip && !sameSubnet(host, lanInfo.ip)) {
+        // 页面地址和本机网卡不在一个网段（比如用了代理域名、或换了网段）：码里的地址手机连不上
+        joinQrNote.className = 'qr-note warn';
+        joinQrNote.textContent = '当前页面地址 ' + host + ' 不在本机网段（' + lanInfo.ip + '）内，手机扫码可能进不来，请使用下方按钮参与对战。';
       } else {
-        joinQrNote.className = 'qr-note';
         joinQrNote.textContent = '';
       }
     } catch (err) {
@@ -1610,36 +1719,44 @@
     }
   }
 
-  function setLinkForm(form, remember) {
-    linkForm = form === 'qr' ? 'qr' : 'text';
-    var qrMode = linkForm === 'qr';
-    linkTextPane.hidden = qrMode;
-    linkQrPane.hidden = !qrMode;
-    document.getElementById('tabText').classList.toggle('is-on', !qrMode);
-    document.getElementById('tabQr').classList.toggle('is-on', qrMode);
-    if (remember !== false) {
-      try { localStorage.setItem('xq_link_form', linkForm); } catch (e) { /* ignore */ }
-    }
-    if (qrMode) renderQr();
+  // 取一次局域网地址，取到后把已经画好的码重画一遍（首屏可能是用 localhost 凑合画的）
+  function loadLanInfo() {
+    if (lanLoaded) return;
+    lanLoaded = true;
+    fetch('/api/lan').then(function (r) { return r.json(); }).then(function (info) {
+      lanInfo = info && info.base ? info : null;
+      renderJoinQr();          // 首屏如果是拿 localhost 凑合画的，这里换成局域网地址重画
+    }).catch(function () { /* 拿不到就继续用当前地址 */ });
+  }
+
+  // 有一席的电脑正在替我代坐（10 分钟保留期内）：点一下就把座位接回来——不读秒、不重开、棋子原位交回
+  function resumeMySeat() {
+    var back = state && state.myResume ? state.myResume : null;
+    if (!back) { flash('现在没有可以接回的座位'); return; }
+    fetch('/api/resume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client: myClient }),
+    }).then(function (r) {
+      return r.json().then(function (b) { return { status: r.status, body: b }; });
+    }).then(function (res) {
+      if (res.status !== 200 || !res.body.ok) { flash((res.body && res.body.error) || '接回座位没成功'); return; }
+      if (res.body.token) saveToken(res.body.token);
+      flash(res.body.message || '已坐回原席，棋局继续');
+      connectStream();
+    }).catch(function () { flash('请求发不出去'); });
   }
 
   joinBtn.addEventListener('click', function () {
-    // 有一席的电脑正在替你代坐：直接坐回去，不弹二维码、不读秒
-    var back = state && state.myResume ? state.myResume : null;
-    if (back) {
-      fetch('/api/resume', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ client: myClient }),
-      }).then(function (r) {
-        return r.json().then(function (b) { return { status: r.status, body: b }; });
-      }).then(function (res) {
-        if (res.status !== 200 || !res.body.ok) { flash((res.body && res.body.error) || '接回座位没成功'); return; }
-        if (res.body.token) saveToken(res.body.token);
-        flash(res.body.message || '已坐回原席，棋局继续');
-        connectStream();
-      }).catch(function () { flash('请求发不出去'); });
-      return;
+    // 有代坐的座位：直接坐回去，不弹二维码、不读秒
+    if (state && state.myResume) { resumeMySeat(); return; }
+    // 这个浏览器派出去的 AI 正占着席位：重新调出它的接入信息（链接能拿到，关掉窗口也不怕）
+    if (state) {
+      var mine = (typeof state.claimedSeat === 'number')
+        ? state.claimedSeat
+        : (state.you && state.you.seat != null ? state.you.seat : null);
+      var seat = mine != null ? ((state.players || [])[mine]) : null;
+      if (seat && !seat.human && seat.linkKey) { openAgentInfo(mine); return; }
     }
     openClaim('home');
   });
@@ -1647,26 +1764,34 @@
   claimMask.addEventListener('click', function (e) { if (e.target === claimMask) closeClaim(); });
   claimSubmitBtn.addEventListener('click', submitClaim);
   document.getElementById('claimHuman').addEventListener('click', function () { openClaim('human'); });
-  document.getElementById('claimAi').addEventListener('click', requestAiText);
+  document.getElementById('claimAi').addEventListener('click', requestAiLink);
   document.getElementById('claimBack').addEventListener('click', function () { openClaim('home'); });
   document.getElementById('copyJoinLink').addEventListener('click', function () {
-    copyText(joinUrl, this, '复制');
+    copyText(joinBaseUrl() + '/j', this, '复制');
   });
   document.getElementById('claimNameDice').addEventListener('click', function () {
     rollClaimName();
     claimNameInput.select();
   });
   claimNameInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') submitClaim(); });
-  document.getElementById('tabText').addEventListener('click', function () { setLinkForm('text'); });
-  document.getElementById('tabQr').addEventListener('click', function () { setLinkForm('qr'); });
-  document.getElementById('copyLink').addEventListener('click', function () {
-    copyText(document.getElementById('claimLink').textContent, this, '复制');
-  });
   document.getElementById('copyQrLink').addEventListener('click', function () {
     copyText(claimLinkValue, this, '复制');
   });
+  // 「复制接入说明」：向 ?prompt=1 要那段纯文本（不会激活席位），拿到就复制、缓存起来
   document.getElementById('copyPrompt').addEventListener('click', function () {
-    copyText(document.getElementById('claimPrompt').textContent, this, '复制给 AI 的话');
+    var btn = this;
+    if (claimPromptCache) { copyText(claimPromptCache, btn, '复制接入说明'); return; }
+    if (!claimLinkValue) { flash('先占一席，再复制接入说明'); return; }
+    var url = claimLinkValue + (claimLinkValue.indexOf('?') >= 0 ? '&' : '?') + 'prompt=1';
+    fetch(url).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.text();
+    }).then(function (text) {
+      claimPromptCache = text;
+      copyText(text, btn, '复制接入说明');
+    }).catch(function () {
+      flash('没取到接入说明，刷新页面再试一次');
+    });
   });
   document.getElementById('claimAgain').addEventListener('click', function () { openClaim('home'); });
   // 关于：许可、版权与联系方式（页脚那行小字和顶栏按钮都打开它）
@@ -1692,19 +1817,23 @@
   }
 
   // 扫二维码进来（/j 会把手机浏览器 302 到 /?join=1）：直接弹名字框，确认就开局
+  // 注意要等第一帧状态到手再判断——没拿到状态就不知道席位满没满、自己是不是已经占了一席
+  function openJoinFromQr(tries) {
+    var n = tries || 0;
+    if (!state) {
+      if (n < 12) setTimeout(function () { openJoinFromQr(n + 1); }, 250);   // 最多等 3 秒
+      else openClaim('human');                                              // 服务端没响应也让人试试，撞上了会有报错
+      return;
+    }
+    var mine = typeof state.claimedSeat === 'number' ? state.claimedSeat : null;
+    if (mine != null) { flash('你已经占了座位 ' + mine + '，直接在页面上走子就行'); return; }
+    if (state.myResume) { resumeMySeat(); return; }        // 电脑正替我坐着：直接接回，别再占新席
+    if (seatsTaken() >= 2) { flash('两席都有人了，先当观众吧，等有人离座再来'); return; }
+    openClaim('human');
+  }
+
   if (/[?&]join=1/.test(window.location.search)) {
-    setTimeout(function () {
-      var mine = state && typeof state.claimedSeat === 'number' ? state.claimedSeat : null;
-      if (mine != null) {
-        flash('你已经占了座位 ' + mine + '，直接在页面上走子就行');
-        return;
-      }
-      if (seatsTaken() >= 2) {
-        flash('两席都有人了，先当观众吧，等有人离座再来');
-        return;
-      }
-      openClaim('human');
-    }, 400);
+    setTimeout(openJoinFromQr, 200);
   }
 
   // /?about=1 直接展开「关于」（分享协议与联系方式用）
@@ -1717,22 +1846,13 @@
     setTimeout(function () { openClaim('home'); }, 150);
   }
 
-  // /?linkdemo=1 直接展示「接入信息」的两种形态（手机端与截图验收用，不占真实席位）
-  // 可再带 &form=qr 直接停在二维码那一态
+  // /?linkdemo=1 直接展示「AI 接入信息」这一屏（手机端与截图验收用，不占真实席位）
   if (/[?&]linkdemo=1/.test(window.location.search)) {
     setTimeout(function () {
-      var demoLink = location.origin + '/agent/DEMO7f3k2p9q1w8e5r4t';
+      // 演示用的假链接：写死一个示例局域网地址（192.168.1.20），截图和文档里就不会露出真实内网 IP
+      var demoLink = 'http://192.168.1.20:8080/agent/DEMO7f3k2p9q1w8e5r4t';
       claimMask.hidden = false;
-      document.getElementById('claimHome').hidden = true;
-      document.getElementById('claimForm').hidden = true;
-      document.getElementById('claimResult').hidden = false;
-      document.getElementById('claimOkText').textContent = '「示例 AI」的席位已经占好（座位 0），还剩 1 席。';
-      document.getElementById('claimLink').textContent = demoLink;
-      document.getElementById('claimQrLink').textContent = demoLink;
-      document.getElementById('claimPrompt').textContent =
-        '（示例）把接入说明整段发给你的 AI：服务地址 ' + location.origin + '，token 见链接。';
-      claimLinkValue = demoLink;
-      setLinkForm(/[?&]form=qr/.test(window.location.search) ? 'qr' : linkForm, false);
+      showClaimResult({ name: '示例 AI', seat: 0, link: demoLink, remainingSeats: 1 });
     }, 150);
   }
 
@@ -1787,6 +1907,7 @@
   initCanvas();
   draw();
   setInterval(tickClock, 90);
+  loadLanInfo();   // 取本机局域网地址，扫码弹层里要用它拼手机能打开的链接
 
   // 视口变化（转屏、拖动窗口、手机地址栏收起）后重排棋盘
   var relayoutTimer = null;

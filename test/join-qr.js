@@ -61,9 +61,8 @@ function check(cond, msg, extra) {
     const page = await raw('/j?as=web', { 'User-Agent': UA_BROWSER });
     check(page.status === 302, '/j?as=web 也走页面分支');
 
-    console.log('\n[2] AI 扫码（没有浏览器 UA）：当场入座拿 token');
-    // 浏览器 UA 但带上 as=ai：当作 AI 走接口（也顺带验证强制参数）
-    const ai1 = await raw('/j?as=ai', { 'User-Agent': UA_BROWSER, Accept: 'text/html' });
+    console.log('\n[2] 完全不带 UA（Node 的 fetch 就这种）：按 AI 处理，当场入座拿 token');
+    const ai1 = await raw('/j');
     check(ai1.status === 200 && ai1.data.ok, '入座成功');
     check(ai1.data.as === 'ai', '标了 as:ai');
     check(pool.includes(ai1.data.name), '随机分到池子里的花名：' + ai1.data.name);
@@ -73,21 +72,35 @@ function check(cond, msg, extra) {
     check(String(ai1.data.instructions).includes(ai1.data.token), '接口说明里带着 token');
     check(!!ai1.data.endpoints && String(ai1.data.endpoints.state).includes('token='), '给了带 token 的 state 地址');
 
-    console.log('\n[3] 第二个 AI 扫码（python UA）：坐另一席，名字不同');
-    const ai2 = await raw('/j', { 'User-Agent': 'python-requests/2.31.0' });
+    console.log('\n[3] 第二个 AI 扫码（浏览器 UA + as=ai）：坐另一席，名字不同');
+    const ai2 = await raw('/j?as=ai', { 'User-Agent': UA_BROWSER, Accept: 'text/html' });
     check(ai2.status === 200 && ai2.data.ok, '第二个也进得来：' + ai2.status);
     check(ai2.data.seat !== ai1.data.seat, '座位不同：' + ai1.data.seat + ' / ' + ai2.data.seat);
     check(ai2.data.name !== ai1.data.name, '名字不重：' + ai1.data.name + ' / ' + ai2.data.name);
 
     console.log('\n[4] 两席满了之后第三个扫码：409');
-    const ai3 = await raw('/j');
+    const ai3 = await raw('/j', { 'User-Agent': 'python-requests/2.31.0' });
     check(ai3.status === 409, '第三个被拒（409）');
     check(/两席已满|席位/.test(String(ai3.data.error)), '错误文案说明了席位：' + ai3.data.error);
+    // 满席时浏览器分支不受影响：照样 302 进观战页当观众
+    const webFull = await raw('/j', { 'User-Agent': UA_BROWSER, Accept: 'text/html' });
+    check(webFull.status === 302 && String(webFull.location).includes('/?join=1'), '满席时浏览器扫码仍进观战页');
 
     console.log('\n[5] 浏览器扫码不会占座');
     const st5 = (await raw('/api/state')).data;
     check(st5.players.filter(Boolean).every((p) => p.human === false), '两席都还是 AI（浏览器只是被 302，没入座）');
     check(st5.phase === 'restarting' || st5.phase === 'coin_toss' || st5.phase === 'playing', '棋局在读秒/开局：' + st5.phase);
+
+    console.log('\n[6] /api/lan：页面扫码要用的局域网地址');
+    const lan = (await raw('/api/lan')).data;
+    check(typeof lan === 'object' && lan && typeof lan.ip === 'string', '返回了 ip 字段：' + JSON.stringify(lan));
+    check(lan.port === PORT, '端口与实例一致：' + lan.port);
+    if (lan.ip) {
+      check(lan.base === 'http://' + lan.ip + ':' + lan.port, 'base 与 ip/端口拼得起来：' + lan.base);
+      check(!/^(127\.|0\.0\.0\.0)/.test(lan.ip), '不会把回环地址当成局域网地址：' + lan.ip);
+    } else {
+      console.log('  （本机没挑到内网地址，跳过 base 断言）');
+    }
   } finally {
     srv.kill();
   }

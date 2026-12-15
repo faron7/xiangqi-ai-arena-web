@@ -31,23 +31,41 @@ function Start-8080 {
 
 function Note([string]$line) { [IO.File]::AppendAllText($report, $line + "`r`n", (New-Object Text.UTF8Encoding $false)) }
 
+# 跑一个用例（名字不带 .js），输出落到 logs\<名字>.txt，返回退出码
+# 不用 cmd /c 包一层：直接在当前 PowerShell 里执行，截图/沙箱环境里也不会因为找不到 cmd.exe 而静默失败
+function Run-Test([string]$name) {
+  $out = "$p\logs\$name.txt"
+  Push-Location $p
+  try {
+    & $node "test\$name.js" *> $out
+    $code = $LASTEXITCODE
+  } finally {
+    Pop-Location
+  }
+  if (-not (Test-Path $out)) { [IO.File]::WriteAllText($out, '', (New-Object Text.UTF8Encoding $false)) }
+  return $code
+}
+
+# 跑一个用例并把结果写进报告：exit 码 + 输出里失败条数
+# 失败行统一是行首缩进后的 "FAIL xxx"；只认行首，免得把「全部通过（0 FAIL）」这类总结句数成失败
+function Test-Report([string]$name, [string]$label) {
+  $code = Run-Test $name
+  $txt = [IO.File]::ReadAllText("$p\logs\$name.txt", (New-Object Text.UTF8Encoding $false))
+  $fails = ([regex]::Matches($txt, '(?m)^\s*FAIL\b')).Count
+  Note ("{0,-22} exit={1,-3} FAIL={2}" -f $label, $code, $fails)
+}
+
 # 1) 需要干净 8080 的用例
 foreach ($t in 'human-ops', 'human-seat', 'chat-human', 'one-seat-per-client', 'rematch-client', 'rematch-deny', 'claim-flow') {
   Start-8080
-  cmd /c "cd /d $p && `"$node`" test\$t.js > logs\$t.txt 2>&1"
-  $code = $LASTEXITCODE
-  $txt = [IO.File]::ReadAllText("$p\logs\$t.txt", (New-Object Text.UTF8Encoding $false))
-  $fails = ([regex]::Matches($txt, 'FAIL')).Count
-  Note ("{0,-22} exit={1,-3} FAIL={2}" -f $t, $code, $fails)
+  Test-Report $t $t
 }
 
 # 2) 规则引擎（不需要服务）
-cmd /c "cd /d $p && `"$node`" test\rules.test.js > logs\rules.txt 2>&1"
-Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'rules.test', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\rules.txt"), 'FAIL')).Count)
+Test-Report 'rules.test' 'rules.test'
 
 # 2.5) 二维码编码器（纯函数，不需要服务）
-cmd /c "cd /d $p && `"$node`" test\qr.test.js > logs\qr.txt 2>&1"
-Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'qr.test', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\qr.txt"), 'FAIL')).Count)
+Test-Report 'qr.test' 'qr.test'
 
 # 3) 短时限实例（8081）：超时弃权 + 重开表决
 Start-8080
@@ -57,40 +75,41 @@ Start-Process -FilePath $node -ArgumentList 'server.js' -WorkingDirectory $p -Wi
   -RedirectStandardOutput "$p\logs\server-8081.log" -RedirectStandardError "$p\logs\server-8081.err.log" | Out-Null
 Start-Sleep -Seconds 2
 $env:BASE = 'http://localhost:8081'; $env:LIMIT_MS = '6000'
-cmd /c "cd /d $p && `"$node`" test\rematch-skip.js > logs\rematch-skip.txt 2>&1"
-Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'rematch-skip(8081)', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\rematch-skip.txt"), 'FAIL')).Count)
+Test-Report 'rematch-skip' 'rematch-skip(8081)'
 Remove-Item Env:PORT; Remove-Item Env:TIME_LIMIT_MS; Remove-Item Env:BASE; Remove-Item Env:LIMIT_MS
 Kill-Port 8081
 
-# 3.5) 结束后自动开下一局，席位与聊天保留（自己起 8082，公示期缩到 1.2 秒）
+# 3.5) 结束后自动开下一局：清场、两席交回电脑（自己起 8082，公示期缩到 1.2 秒）
 Kill-Port 8082
-cmd /c "cd /d $p && `"$node`" test\auto-reset.js > logs\auto-reset.txt 2>&1"
-Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'auto-reset(8082)', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\auto-reset.txt"), '  FAIL ')).Count)
+Test-Report 'auto-reset' 'auto-reset(8082)'
 
 # 3.6) 0 人常驻托管：两席内置电脑自己下（自己起 8083）
 Kill-Port 8083
-cmd /c "cd /d $p && `"$node`" test\arena-auto.js > logs\arena-auto.txt 2>&1"
-Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'arena-auto(8083)', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\arena-auto.txt"), '  FAIL ')).Count)
+Test-Report 'arena-auto' 'arena-auto(8083)'
 
 # 3.7) 读秒 / 让位 / 离座代打 / 回来接回（自己起 8085，读秒 1.5 秒）
 Kill-Port 8085
-cmd /c "cd /d $p && `"$node`" test\arena-seat.js > logs\arena-seat.txt 2>&1"
-Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'arena-seat(8085)', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\arena-seat.txt"), '  FAIL ')).Count)
+Test-Report 'arena-seat' 'arena-seat(8085)'
 
 # 3.8) 参赛名：名字池 31 个 / 随机取名 / 场上不重名（自己起 8086）
 Kill-Port 8086
-cmd /c "cd /d $p && `"$node`" test\names.js > logs\names.txt 2>&1"
-Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'names(8086)', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\names.txt"), '  FAIL ')).Count)
+Test-Report 'names' 'names(8086)'
 
 # 3.9) 通用扫码入口 /j：浏览器跳页面、AI 当场入座（自己起 8087）
 Kill-Port 8087
-cmd /c "cd /d $p && `"$node`" test\join-qr.js > logs\join-qr.txt 2>&1"
-Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'join-qr(8087)', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\join-qr.txt"), '  FAIL ')).Count)
+Test-Report 'join-qr' 'join-qr(8087)'
+
+# 3.10) 代坐保留期：离座后这一席别人抢不走，过期自动放开（自己起 8088）
+Kill-Port 8088
+Test-Report 'resume-hold' 'resume-hold(8088)'
+
+# 3.11) 离开超时判负 + 每局开新局前清场（自己起 8091；阈值调到 1.2 秒、巡检 300ms）
+Kill-Port 8091
+Test-Report 'leave-lose' 'leave-lose(8091)'
 
 # 4) 端到端（自己起 8090：真人说话 → bot 接话）
 Kill-Port 8090
-cmd /c "cd /d $p && `"$node`" test\e2e-chat-bot.js > logs\e2e-chat-bot.txt 2>&1"
-Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'e2e-chat-bot(8090)', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\e2e-chat-bot.txt"), 'FAIL')).Count)
+Test-Report 'e2e-chat-bot' 'e2e-chat-bot(8090)'
 
 # 收尾：恢复一个干净的 8080
 Remove-Item Env:RESTART_DELAY_MS; Remove-Item Env:DEMO_MOVE_MS; Remove-Item Env:DEMO_MOVE_JITTER

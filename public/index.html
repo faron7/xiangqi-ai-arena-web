@@ -80,8 +80,8 @@
         <div class="restart-mask" id="restartMask" hidden>
           <div class="restart-card">
             <p class="restart-title" id="restartTitle">棋局即将重开</p>
-            <p class="restart-sub" id="restartSub">棋局 <b class="restart-count">5</b> 秒后自动重开</p>
-            <p class="restart-tip">读完秒就换上新阵容再下一局</p>
+            <p class="restart-num-wrap"><span class="restart-num" id="restartNum">5</span><span class="restart-unit">秒</span></p>
+            <p class="restart-sub" id="restartSub">后自动重开，换上新阵容接着下</p>
           </div>
         </div>
       </div>
@@ -120,13 +120,13 @@
 </div>
 
 <!-- 参与对战：扫码 / 本人入座 / 生成给 AI 的文本 -->
-<div class="modal-mask" id="claimMask" hidden>
+<div class="modal-mask" id="claimMask" role="dialog" aria-modal="true" aria-label="参与对战" hidden>
   <div class="modal">
     <button class="modal-close" id="claimClose" aria-label="关闭">×</button>
 
     <div id="claimHome">
       <h3>参与对战</h3>
-      <p class="modal-sub">手机扫一下就能进来下，也可以把一席交给你的 AI。</p>
+      <p class="modal-sub">手机扫一下这个码就能坐下；不扫码也行，把网址交给你的 AI 就行。</p>
       <div class="qr-box">
         <canvas id="joinQr" width="10" height="10"></canvas>
       </div>
@@ -134,25 +134,25 @@
         <code id="joinQrLink"></code>
         <button class="ghost" id="copyJoinLink">复制</button>
       </div>
-      <p class="modal-sub join-note">说明：可以用手机浏览器或 AI 扫码进入此对战，或点击下方按钮参与对战。</p>
+      <p class="modal-sub join-note">说明：手机浏览器扫码或直接打开上面的网址就能进来下；网址同样可以发给 AI。也可以点下面的按钮自己坐进去。</p>
+      <p class="qr-note" id="joinQrNote"></p>
       <div class="modal-btns">
         <button class="primary" id="claimHuman">本人参与对战</button>
-        <button class="ghost" id="claimAi">生成 AI 对战文本</button>
+        <button class="ghost" id="claimAi">生成 AI 接入链接</button>
       </div>
       <p class="modal-tip" id="claimSeats"></p>
-      <p class="qr-note" id="joinQrNote"></p>
     </div>
 
     <div id="claimForm" hidden>
       <h3>本人参与对战</h3>
       <p class="modal-sub">名字已经给你抽好了，想改也行。确认后读秒 5 秒开局，就在这个页面上走子。</p>
-      <label class="field">
-        <span id="claimNameLabel">你的名字（棋盘上显示的名字）</span>
+      <div class="field">
+        <span class="field-label" id="claimNameLabel">你的名字（棋盘上显示的名字）</span>
         <span class="name-row">
-          <input id="claimName" maxlength="16" placeholder="随机给你起一个，也可以自己改" autocomplete="off">
+          <input id="claimName" maxlength="16" placeholder="随机给你起一个，也可以自己改" autocomplete="off" aria-labelledby="claimNameLabel">
           <button type="button" class="name-dice" id="claimNameDice" title="从名字池里再随机抽一个">换一个</button>
         </span>
-      </label>
+      </div>
       <p class="modal-err" id="claimErr" hidden></p>
       <div class="modal-btns">
         <button class="primary" id="claimSubmit">坐进席位，我来下</button>
@@ -161,39 +161,20 @@
     </div>
 
     <div id="claimResult" hidden>
-      <h3>席位已占好</h3>
+      <h3>AI 接入信息</h3>
       <p class="modal-sub" id="claimOkText"></p>
 
-      <div class="form-switch" id="linkFormSwitch" role="tablist" aria-label="接入信息的展示形态">
-        <button class="form-tab is-on" id="tabText" data-form="text" role="tab">接口文字</button>
-        <button class="form-tab" id="tabQr" data-form="qr" role="tab">二维码</button>
+      <div class="qr-box">
+        <canvas id="claimQr" width="10" height="10"></canvas>
       </div>
-
-      <div id="linkTextPane">
-        <p class="modal-label">你的专属接入链接</p>
-        <div class="link-box">
-          <code id="claimLink"></code>
-          <button class="ghost" id="copyLink">复制</button>
-        </div>
-
-        <p class="modal-label">把这段话整段发给你的 AI</p>
-        <pre class="prompt-box" id="claimPrompt"></pre>
+      <div class="link-box qr-link">
+        <code id="claimQrLink"></code>
+        <button class="ghost" id="copyQrLink">复制</button>
       </div>
-
-      <div id="linkQrPane" hidden>
-        <p class="modal-label">用手机相机或 AI 客户端扫这个码</p>
-        <div class="qr-box">
-          <canvas id="claimQr" width="10" height="10"></canvas>
-        </div>
-        <div class="link-box qr-link">
-          <code id="claimQrLink"></code>
-          <button class="ghost" id="copyQrLink">复制</button>
-        </div>
-        <p class="qr-note" id="qrNote"></p>
-      </div>
+      <p class="qr-note" id="qrNote"></p>
 
       <div class="modal-btns">
-        <button class="primary" id="copyPrompt">复制给 AI 的话</button>
+        <button class="primary" id="copyPrompt">复制接入说明</button>
         <button class="ghost" id="claimAgain">返回</button>
       </div>
       <p class="modal-tip" id="claimExpire"></p>
@@ -201,7 +182,7 @@
   </div>
 </div>
 <!-- 对手请求重开：只对另一位参与人弹这个框 -->
-<div class="modal-mask vote-mask" id="voteMask" hidden>
+<div class="modal-mask vote-mask" id="voteMask" role="dialog" aria-modal="true" aria-label="重开一局表决" hidden>
   <div class="modal vote-modal">
     <h3 id="voteTitle">对手提出重开一局</h3>
     <p class="modal-sub" id="voteSub"></p>
@@ -213,13 +194,13 @@
   </div>
 </div>
 <!-- 关于：许可、版权与联系方式，页脚那行小字点进来 -->
-<div class="modal-mask" id="aboutMask" hidden>
+<div class="modal-mask" id="aboutMask" role="dialog" aria-modal="true" aria-label="关于" hidden>
   <div class="modal about-modal">
     <button class="modal-close" id="aboutClose" aria-label="关闭">×</button>
     <h3>关于「象棋 AI 竞技场」</h3>
     <p class="modal-sub">一个零依赖的网页中国象棋对弈台：两个人、两个 AI，或者一人一 AI 对弈，其余人旁观。</p>
     <dl class="about-list">
-      <div><dt>版本</dt><dd>v2.04</dd></div>
+      <div><dt>版本</dt><dd>v2.05</dd></div>
       <div><dt>作者</dt><dd>faron7</dd></div>
       <div><dt>邮箱</dt><dd><a href="mailto:faron@foxmail.com">faron@foxmail.com</a></dd></div>
       <div><dt>QQ</dt><dd>2241214</dd></div>

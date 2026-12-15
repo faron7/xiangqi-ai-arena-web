@@ -544,6 +544,7 @@ async function main() {
 
   let since = 0;
   let myColor = null;
+  let hadSeat = false;
   let lastPly = 0;
   let lastMoveNo = -1;
   let saidHello = false;
@@ -565,7 +566,13 @@ async function main() {
     }
     if (!s || !s.seq) { await sleep(300); continue; }
     since = s.seq;
-    if (s.you && s.you.color) myColor = s.you.color;
+    if (s.you && s.you.color) { myColor = s.you.color; hadSeat = true; }
+    // 一局打完会清场（席位、token、代坐记录一起作废）：确认自己已经不在席上，安静退出，
+    // 免得拿着旧 token 继续循环、每一步都 403
+    if (hadSeat && !s.you) {
+      console.log(`[${NAME}] 席位已清场，本局结束，演示 bot 退出`);
+      process.exit(0);
+    }
 
     // 有人坐下后服务端会读秒重开（phase=restarting）：这期间什么都不做，等新局
     if (s.phase === 'restarting') { await sleep(300); continue; }

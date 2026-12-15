@@ -85,8 +85,13 @@ async function main() {
   // 8. 让座位 0 的 AI 真的接入（模拟 AI 打开专属链接）
   const agent = await api('/agent/' + linkKey, { headers: { Accept: 'application/json' } });
   check('AI 打开专属链接：拿到 token', agent.status === 200 && !!agent.body.token, JSON.stringify(agent.body));
-  await sleep(3400);   // 等 3 秒定先手动画结束，进入 playing
-  s = await api('/api/state');
+  await sleep(600);
+  // 接入会触发读秒（默认 5 秒、回归里设 0），这里轮询等它读完，别把测试绑死在某个读秒时长上
+  for (let i = 0; i < 40; i++) {
+    s = await api('/api/state');
+    if (s.body.phase !== 'restarting') break;
+    await sleep(250);
+  }
   check('两席到齐：开始定先手/对局', s.body.phase === 'coin_toss' || s.body.phase === 'playing' || s.body.phase === 'finished', s.body.phase);
 
   // 9. 对局已开始，同浏览器 X 再坐 → 仍然被拒
