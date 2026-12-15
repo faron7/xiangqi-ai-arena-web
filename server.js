@@ -62,7 +62,9 @@ const COIN_DELAY_MS = Number(process.env.COIN_DELAY_MS || 3000);   // 定先手�
 const POLL_MAX_WAIT_S = 20;
 const CHAT_MAX_LEN = 200;
 const CHAT_MIN_INTERVAL_MS = 400;
-const LINK_TTL_MS = 15 * 60 * 1000;   // 出战链接有效期：15 分钟内 AI 未接入则自动释放席位
+// 出战链接有效期：15 分钟内 AI 未接入就自动释放席位（页面上这一席有读秒，测试里可以调小）
+// 派出去的那一席等多久没人接入就释放（默认 3 分钟；页面上的读秒就是照它跑的）
+const LINK_TTL_MS = Math.max(1000, Number(process.env.LINK_TTL_MS || 3 * 60 * 1000));
 const NAME_MAX_LEN = 16;
 const REMATCH_TTL_MS = 120 * 1000;    // 重开请求有效期：2 分钟内双方必须表态，否则作废
 const REMATCH_DENY_LIMIT = Number(process.env.REMATCH_DENY_LIMIT || 3);   // 连续被拒几次后，该发起人本局不能再申请重开
@@ -734,15 +736,10 @@ function normalizeName(raw) {
  * ③ 对局中离开太久没回来：判他负（两人都走了就判先走的那个），棋局照常收尾
  */
 function cleanupReserved() {
-  let changed = false;
+  let changed = releaseExpiredPending();
   const now = Date.now();
   for (let i = 0; i < 2; i++) {
     const s = match.seats[i];
-    if (s && s.pending && now - s.pending.claimAt > LINK_TTL_MS) {
-      log(`出战链接超时未接入，取消座位 ${i} 的预订（${s.pending.name}）`);
-      s.pending = null;
-      changed = true;
-    }
     if (s && s.auto && s.resume && s.resume.until <= now) {
       log(`座位 ${i} 的代坐保留期已过（${s.resume.name} 没回来），这一席回到普通电脑席`);
       s.resume = null;
@@ -750,6 +747,26 @@ function cleanupReserved() {
     }
   }
   if (checkLeaveForfeit()) changed = true;
+  return changed;
+}
+
+/**
+ * 放出「过了接入时限还没人来」的预订席位。
+ * 页面上这一席有读秒（"还有 mm:ss 释放"），所以到点就得真放——单独 1 秒一次的定时器调它，
+ * 不用等 SWEEP_MS 那趟 15 秒的巡检，否则读秒结束了座位还挂着。
+ * @returns {boolean} 有没有真的放出
+ */
+function releaseExpiredPending() {
+  let changed = false;
+  const now = Date.now();
+  for (let i = 0; i < 2; i++) {
+    const s = match.seats[i];
+    if (s && s.pending && now - s.pending.claimAt > LINK_TTL_MS) {
+      log(`出战链接超时未接入，取消座位 ${i} 的预订（${s.pending.name}），这一席交回内置电脑`);
+      s.pending = null;
+      changed = true;
+    }
+  }
   return changed;
 }
 
@@ -849,6 +866,12 @@ function lostPieces(game) {
 function baseUrlOf(req) {
   const host = req.headers.host || `localhost:${PORT}`;
   const proto = req.headers['x-forwarded-proto'] || 'http';
+  // 页面常常是拿 localhost 打开的：照它拼出来的接入链接，别的机器（手机 / 另一台电脑上的 AI）
+  // 一律打不开。这种情况优先换成本机的局域网地址（LAN_IP 配了才有，没配就沿用原样并靠页面上的黄字提醒）
+  const hostname = String(host).replace(/:\d+$/, '').toLowerCase();
+  const loopback = hostname === 'localhost' || hostname === '127.0.0.1' ||
+    hostname === '::1' || hostname === '[::1]' || hostname === '0.0.0.0';
+  if (loopback && LAN_IP) return `${proto}://${LAN_IP}:${PORT}`;
   return `${proto}://${host}`;
 }
 
@@ -2158,3 +2181,9 @@ setInterval(() => {
   const expired = cleanupRematch();
   if (left || freed || expired) bump();
 }, SWEEP_MS);
+
+// 预订席位的读秒：页面上这一席在倒着数（"还有 mm:ss 释放"），到点就必须真把座位放出来，
+// 所以单独用 1 秒一档盯着它，不再等 15 秒那趟巡检
+setInterval(() => {
+  if (releaseExpiredPending()) bump();
+}, 1000);

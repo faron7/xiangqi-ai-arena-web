@@ -890,6 +890,16 @@ body {
 .player-card.reserved { border-color: rgba(201, 162, 39, .25); opacity: .85; }
 .player-card.reserved .side-tag { color: #c9a227; }
 
+/* 预订席的读秒：还有多久没接入就把座位放回电脑（最后一分钟标红） */
+.player-card .pending-left {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: #d8b23c;
+  letter-spacing: .2px;
+}
+.player-card .pending-left.urgent { color: #e2685f; font-weight: 600; }
+
 /* ---------- 接入信息：文字 / 二维码 两态切换 ---------- */
 
 .form-switch {
@@ -973,7 +983,74 @@ body {
   max-width: 100%;
   margin: 0 auto 4px;
 }
-#claimHome .modal-btns { margin-top: 16px; }
+
+/* ---------- 人 / AI 两面翻页 ---------- */
+
+.claim-pager {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.pager-btn {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid #2b3543;
+  background: #161d26;
+  color: #d6c48a;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+
+.pager-btn:hover {
+  background: #1d2530;
+  border-color: rgba(201, 162, 39, .55);
+}
+
+.pager-btn:focus-visible {
+  outline: 2px solid rgba(201, 162, 39, .55);
+  outline-offset: 2px;
+}
+
+.claim-pages { flex: 1; min-width: 0; }
+
+.claim-page-title {
+  margin: 0 0 10px;
+  text-align: center;
+  font-size: 12.5px;
+  letter-spacing: .06em;
+  color: #9aa7b6;
+}
+
+.claim-ai-state {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #d7bf7d;
+}
+
+.claim-ai-state.urgent { color: #e2685f; font-weight: 600; }
+
+/* 席位状态放在「本人参与对战」右边 */
+.claim-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
+.claim-foot .primary { flex: none; }
+
+.claim-seats {
+  font-size: 12.5px;
+  color: #8d9aab;
+}
 
 /* ---------- 本人出战 ---------- */
 

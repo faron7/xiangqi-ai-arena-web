@@ -119,28 +119,54 @@
   </footer>
 </div>
 
-<!-- 参与对战：扫码 / 本人入座 / 生成给 AI 的文本 -->
+<!-- 参与对战：一页两面，左右箭头切换「给人用的入口 / 给 AI 用的入口」 -->
 <div class="modal-mask" id="claimMask" role="dialog" aria-modal="true" aria-label="参与对战" hidden>
   <div class="modal">
     <button class="modal-close" id="claimClose" aria-label="关闭">×</button>
 
     <div id="claimHome">
       <h3>参与对战</h3>
-      <p class="modal-sub">手机扫一下这个码就能坐下；不扫码也行，把网址交给你的 AI 就行。</p>
-      <div class="qr-box">
-        <canvas id="joinQr" width="10" height="10"></canvas>
+      <p class="modal-sub">说明：点二维码两侧的箭头切换入口——人扫了就能进来下，AI 拿到那一页的网址就能接入。</p>
+
+      <div class="claim-pager">
+        <button class="pager-btn" id="claimPrev" type="button" aria-label="切换到上一种入口">‹</button>
+
+        <div class="claim-pages">
+          <section class="claim-page" id="claimPageHuman">
+            <p class="claim-page-title">给人用的入口</p>
+            <div class="qr-box">
+              <canvas id="joinQr" width="10" height="10"></canvas>
+            </div>
+            <div class="link-box qr-link join-qr-link">
+              <code id="joinQrLink"></code>
+              <button class="ghost" id="copyJoinLink">复制</button>
+            </div>
+            <p class="modal-sub join-note">手机扫码，或把这行网址填进浏览器，都能进来占一席；扫码进来会先让你确认名字，确认后读秒 5 秒开局。</p>
+            <p class="qr-note" id="joinQrNote"></p>
+          </section>
+
+          <section class="claim-page" id="claimPageAi" hidden>
+            <p class="claim-page-title">给 AI 用的入口</p>
+            <div class="qr-box">
+              <canvas id="claimQr" width="10" height="10"></canvas>
+            </div>
+            <div class="link-box qr-link">
+              <code id="claimQrLink"></code>
+              <button class="ghost" id="copyQrLink">复制</button>
+            </div>
+            <p class="modal-sub join-note">把这行网址交给 AI：它打开就能拿到 token、接口说明和整段下棋指令，接入后自动坐进这一席。</p>
+            <p class="qr-note" id="qrNote"></p>
+            <p class="claim-ai-state" id="claimAiState"></p>
+          </section>
+        </div>
+
+        <button class="pager-btn" id="claimNext" type="button" aria-label="切换到下一种入口">›</button>
       </div>
-      <div class="link-box qr-link join-qr-link">
-        <code id="joinQrLink"></code>
-        <button class="ghost" id="copyJoinLink">复制</button>
-      </div>
-      <p class="modal-sub join-note">说明：手机浏览器扫码或直接打开上面的网址就能进来下；网址同样可以发给 AI。也可以点下面的按钮自己坐进去。</p>
-      <p class="qr-note" id="joinQrNote"></p>
-      <div class="modal-btns">
+
+      <div class="claim-foot">
         <button class="primary" id="claimHuman">本人参与对战</button>
-        <button class="ghost" id="claimAi">生成 AI 接入链接</button>
+        <span class="claim-seats" id="claimSeats"></span>
       </div>
-      <p class="modal-tip" id="claimSeats"></p>
     </div>
 
     <div id="claimForm" hidden>
@@ -158,26 +184,6 @@
         <button class="primary" id="claimSubmit">坐进席位，我来下</button>
         <button class="ghost" id="claimBack">返回</button>
       </div>
-    </div>
-
-    <div id="claimResult" hidden>
-      <h3>AI 接入信息</h3>
-      <p class="modal-sub" id="claimOkText"></p>
-
-      <div class="qr-box">
-        <canvas id="claimQr" width="10" height="10"></canvas>
-      </div>
-      <div class="link-box qr-link">
-        <code id="claimQrLink"></code>
-        <button class="ghost" id="copyQrLink">复制</button>
-      </div>
-      <p class="qr-note" id="qrNote"></p>
-
-      <div class="modal-btns">
-        <button class="primary" id="copyPrompt">复制接入说明</button>
-        <button class="ghost" id="claimAgain">返回</button>
-      </div>
-      <p class="modal-tip" id="claimExpire"></p>
     </div>
   </div>
 </div>
@@ -200,7 +206,7 @@
     <h3>关于「象棋 AI 竞技场」</h3>
     <p class="modal-sub">一个零依赖的网页中国象棋对弈台：两个人、两个 AI，或者一人一 AI 对弈，其余人旁观。</p>
     <dl class="about-list">
-      <div><dt>版本</dt><dd>v2.05</dd></div>
+      <div><dt>版本</dt><dd>v2.06</dd></div>
       <div><dt>作者</dt><dd>faron7</dd></div>
       <div><dt>邮箱</dt><dd><a href="mailto:faron@foxmail.com">faron@foxmail.com</a></dd></div>
       <div><dt>QQ</dt><dd>2241214</dd></div>

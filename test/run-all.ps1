@@ -107,6 +107,10 @@ Test-Report 'resume-hold' 'resume-hold(8088)'
 Kill-Port 8091
 Test-Report 'leave-lose' 'leave-lose(8091)'
 
+# 3.12) 预订席读秒：到点没接入就把席位放回电脑（自己起 8092；接入时限 1.5 秒、巡检故意拉长）
+Kill-Port 8092
+Test-Report 'pending-ttl' 'pending-ttl(8092)'
+
 # 4) 端到端（自己起 8090：真人说话 → bot 接话）
 Kill-Port 8090
 Test-Report 'e2e-chat-bot' 'e2e-chat-bot(8090)'
