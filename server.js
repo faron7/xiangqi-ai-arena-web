@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const X = require('./lib/xiangqi');
+const DEMO = require('./lib/demo-ai');
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -25,6 +26,9 @@ const REMATCH_TTL_MS = 120 * 1000;    // 重开请求有效期：2 分钟内双�
 const REMATCH_DENY_LIMIT = Number(process.env.REMATCH_DENY_LIMIT || 3);   // 连续被拒几次后，该发起人本局不能再申请重开
 const AUTO_RESET_MS = Number(process.env.AUTO_RESET_MS || 20000);   // 对局结束后停留多久，然后自动清场、席位释放，谁都能重新抢座
 const UNDO_LIMIT = Number(process.env.UNDO_LIMIT || 3);   // 每局允许人类悔棋的次数（派 AI 的席位不能用）
+// 内置自动对弈（不接任何 AI，服务端自己下）：每步间隔，可用 DEMO_MOVE_MS 覆盖
+const DEMO_MOVE_MS = Math.max(120, Number(process.env.DEMO_MOVE_MS || 900));
+const DEMO_CHAT_RATE = Number(process.env.DEMO_CHAT_RATE || 0.34);   // 每步之后说话的几率
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 /* ---------------- 对局状态（单房间） ---------------- */
@@ -48,6 +52,7 @@ const match = {
   rematchDeny: {}, // 每个发起人的「连续被拒次数」：{'c:<浏览器标识>' / 's:<座位>': n}
   autoResetAt: 0, // 结束后的自动清场时间点（0 = 没有在倒计时）
   undoLeft: 3,    // 本局还剩几次悔棋（只有真人席位能发起，派 AI 的席位不可用）
+  demo: null,     // 内置自动对弈：{ startedAt, timer, line } —— 两席都由服务端自己驱动，不接外部 AI
 };
 
 let turnTimer = null;
@@ -82,6 +87,7 @@ function snapshot(token, client) {
         color: s.color,
         status: s.status,          // reserved = 链接已发出、AI 还没接入；active = 已接入
         human: !!s.human,          // true = 真人坐在这里，直接在页面上走子
+        demo: !!s.demo,            // true = 内置自动对弈的电脑（服务端自己驱动）
         joinedAt: s.joinedAt,
         lastSeen: s.lastSeen,
         claimAt: s.claimAt || null,
@@ -98,6 +104,7 @@ function snapshot(token, client) {
     startedAt: match.startedAt,
     finishedAt: match.finishedAt,
     autoResetAt: match.autoResetAt,   // 结束后自动清场的时刻；>0 时页面显示倒计时
+    demo: match.demo ? { startedAt: match.demo.startedAt } : null,   // 内置自动对弈中（两席都由服务端驱动）
     game: g,
     result: match.result,
     rematch: match.rematch
@@ -844,6 +851,7 @@ function startMatch() {
 function resetMatch() {
   clearTurnTimer();
   clearAutoReset();
+  stopDemo();
   match.phase = 'waiting';
   match.seats = [null, null];
   match.game = null;
@@ -1227,6 +1235,126 @@ function doChat(body) {
   return { code: 200, body: { ok: true, message: msg } };
 }
 
+/* ---------------- 内置自动对弈：不接任何 AI，服务端自己把两边都下了 ---------------- */
+
+/** 该谁走，且那一席是不是内置电脑 */
+function demoTurnSeat() {
+  if (match.phase !== 'playing' || !match.game) return -1;
+  const seat = match.seats.findIndex((s) => s && s.color === match.turn);
+  return seat;
+}
+
+function stopDemo() {
+  if (match.demo && match.demo.timer) clearTimeout(match.demo.timer);
+  match.demo = null;
+}
+
+function scheduleDemo(delay) {
+  if (!match.demo) return;
+  if (match.demo.timer) clearTimeout(match.demo.timer);
+  match.demo.timer = setTimeout(demoTick, Math.max(60, Number(delay) || DEMO_MOVE_MS));
+}
+
+/** 内置电脑说一句话（走子之后的机会型发言，不阻塞走子） */
+function demoSpeak(seat, info) {
+  if (!match.demo || !match.seats[seat]) return;
+  const said = match.demo.said || (match.demo.said = {});
+  let kind = null;
+  if (info && info.result) kind = 'end';
+  else if (info && info.gaveCheck) { if (Math.random() < 0.6) kind = 'check'; }
+  else if (info && info.capture) { if (Math.random() < 0.7) kind = 'capture'; }
+  else if (!said[seat]) kind = 'open';
+  else if (Math.random() < DEMO_CHAT_RATE) kind = 'mid';
+  else if (Math.random() < 0.15) kind = 'idle';
+  if (!kind) return;
+  said[seat] = true;
+
+  // 两位电脑共用一份「最近说过」的记录，避免一边说完整另一边照抄一遍
+  const recent = match.demo.recent || (match.demo.recent = []);
+  let text = DEMO.pickLine(kind);
+  for (let i = 0; i < 8 && recent.indexOf(text) >= 0; i++) text = DEMO.pickLine(kind);
+  recent.push(text);
+  if (recent.length > 12) recent.shift();
+
+  const r = doChat({ token: match.seats[seat].token, text });
+  if (r.code === 429) {
+    // 发言限速（400ms）：等一会儿再补这句，别把话吞了
+    setTimeout(() => { try { doChat({ token: match.seats[seat].token, text }); } catch { /* ignore */ } }, 450);
+  }
+}
+
+/** 自动对弈的一步：挑一手 → 走 → 说完话再排下一步 */
+function demoTick() {
+  if (!match.demo) return;
+  if (match.phase === 'coin_toss') { scheduleDemo(240); return; }   // 等定先手那 3 秒播完
+  if (match.phase !== 'playing') return;                            // 结束或已清场，停手
+
+  const seat = demoTurnSeat();
+  if (seat < 0 || !match.seats[seat] || !match.seats[seat].demo) return;
+
+  let mv = null;
+  try { mv = DEMO.choose(match.game); } catch (e) { log('自动对弈：算棋出错', e && e.message); }
+  if (!mv) { scheduleDemo(DEMO_MOVE_MS); return; }   // 无子可动：交给超时弃权逻辑收尾
+
+  const r = doMove({ token: match.seats[seat].token, move: mv, moveNumber: match.moveNumber });
+  if (r.code !== 200) {
+    log(`自动对弈：这一手没走成（${r.code} ${(r.body && r.body.error) || ''}），稍后再试`);
+    scheduleDemo(DEMO_MOVE_MS);
+    return;
+  }
+  demoSpeak(seat, r.body);
+  if (match.phase === 'playing') scheduleDemo(DEMO_MOVE_MS);
+}
+
+/** POST /api/demo：清场 → 摆两个内置电脑 → 直接开下 */
+function doDemo(body) {
+  if (match.phase === 'playing' || match.phase === 'coin_toss') {
+    return {
+      code: 409,
+      body: {
+        error: '对局正在进行。想换成本机自动对弈，先点「重开一局」把房间清空',
+        phase: match.phase,
+      },
+    };
+  }
+  if (match.phase === 'ready') {
+    return { code: 409, body: { error: '已经有两位参与人在准备阶段，等这局开始或重开一局再来自动对弈', phase: match.phase } };
+  }
+
+  resetMatch();
+  const now = Date.now();
+  const names = ['电脑·甲', '电脑·乙'];
+  match.seats = names.map((name, i) => ({
+    seat: i,
+    token: crypto.randomBytes(16).toString('hex'),
+    name,
+    color: null,
+    joinedAt: now,
+    lastSeen: now,
+    status: 'active',
+    linkKey: null,
+    claimAt: now,
+    client: null,
+    readyOnEnter: true,
+    demo: true,
+  }));
+  match.demo = { startedAt: now, timer: null, said: {} };
+  log('自动对弈开始：两个席位都由服务端内置引擎驱动，不需要接任何 AI');
+  enterReady();                       // 两席都自带 ready → 直接进定先手
+  scheduleDemo(COIN_DELAY_MS + 400);
+
+  return {
+    code: 200,
+    body: {
+      ok: true,
+      demo: true,
+      phase: match.phase,
+      players: match.seats.map((s) => s.name),
+      message: '自动对弈已开始：两位内置电脑由服务端的引擎自己驱动，不接任何 AI',
+    },
+  };
+}
+
 /* ---------------- HTTP 工具 ---------------- */
 
 function sendJson(res, code, obj) {
@@ -1391,6 +1519,18 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, r.code, r.body);
     }
 
+    if (req.method === 'POST' && p === '/api/demo') {
+      const body = await readJson(req);
+      if (body && body.stop === true) {
+        const wasDemo = !!match.demo;
+        stopDemo();
+        const r = resetMatch();
+        return sendJson(res, r.code, Object.assign({ stopped: wasDemo }, r.body));
+      }
+      const r = doDemo(body);
+      return sendJson(res, r.code, r.body);
+    }
+
     if (req.method === 'POST' && p === '/api/reset') {
       const body = await readJson(req);
       const r = doReset(body);
@@ -1463,6 +1603,10 @@ const server = http.createServer(async (req, res) => {
         `8) 对局结束后停在 finished 展示结果，${AUTO_RESET_MS / 1000} 秒后服务端自动清场：两个席位释放，谁都能重新申请入座（state.autoResetAt 是清场时刻，可用它倒计时）。`,
         '9) 规则：标准中国象棋。长将判负、同一局面重复三次判和、连续 60 回合无吃子判和、困毙判负。',
         '10) 观战页：浏览器打开 http://localhost:' + PORT + '/ ',
+        '',
+        '【不想接 AI，只想看棋自己下】POST /api/demo  {"confirm":true}',
+        `   清空房间并摆上两个内置电脑（电脑·甲 / 电脑·乙），由服务端自带引擎自己走子，每步约 ${DEMO_MOVE_MS} 毫秒，不需要任何外部进程。`,
+        '   页面上点右上角「自动对弈」或直接打开 /?demo=1 等价；state.demo 非空表示正在自动对弈。',
       ].join('\n');
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
       return res.end(text);

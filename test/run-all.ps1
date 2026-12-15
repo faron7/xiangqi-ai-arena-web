@@ -59,6 +59,11 @@ Kill-Port 8082
 cmd /c "cd /d $p && `"$node`" test\auto-reset.js > logs\auto-reset.txt 2>&1"
 Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'auto-reset(8082)', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\auto-reset.txt"), '  FAIL ')).Count)
 
+# 3.6) 内置自动对弈（自己起 8083，每步 60ms，不接任何外部 AI）
+Kill-Port 8083
+cmd /c "cd /d $p && `"$node`" test\demo-play.js > logs\demo-play.txt 2>&1"
+Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'demo-play(8083)', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\demo-play.txt"), '  FAIL ')).Count)
+
 # 4) 端到端（自己起 8090：真人说话 → bot 接话）
 Kill-Port 8090
 cmd /c "cd /d $p && `"$node`" test\e2e-chat-bot.js > logs\e2e-chat-bot.txt 2>&1"

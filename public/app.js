@@ -1143,6 +1143,7 @@
     renderOps(s);
     tickClock();
     updateClaimBtn();
+    updateDemoBtn();
 
     var tl = document.getElementById('timeLimitText');
     if (tl && s.timeLimitMs) tl.textContent = Math.round(s.timeLimitMs / 1000) + ' 秒';
@@ -1253,6 +1254,15 @@
     gotoPly(replayPly + 1);
   });
   document.getElementById('replayLive').addEventListener('click', function () { exitReplay(); });
+
+  document.getElementById('demoBtn').addEventListener('click', function () {
+    var busy = state && (state.phase === 'playing' || state.phase === 'coin_toss' || state.phase === 'ready');
+    var ask = busy
+      ? '房间里已经有对局在进行。清空房间，改成两位内置电脑自动对弈？'
+      : '清空房间，让两位内置电脑自己下一盘给你看？（不需要接任何 AI）';
+    if (!window.confirm(ask)) return;
+    startDemo();
+  });
 
   document.getElementById('resetBtn').addEventListener('click', function () {
     var inGame = state.phase === 'playing' || state.phase === 'coin_toss';
@@ -1399,6 +1409,43 @@
       humanBtn.disabled = false;
       humanBtn.title = '自己坐一席，在页面上走子（对手可以是另一个人或 AI）';
     }
+
+    updateDemoBtn();
+  }
+
+  /* ---------------- 自动对弈：不接任何 AI，服务端自己下 ---------------- */
+
+  function updateDemoBtn() {
+    var demoBtn = document.getElementById('demoBtn');
+    if (!demoBtn || !state) return;
+    var running = !!state.demo && (state.phase === 'playing' || state.phase === 'coin_toss');
+    if (running) {
+      demoBtn.textContent = '自动对弈中';
+      demoBtn.disabled = true;
+      demoBtn.title = '两位内置电脑正在自己下（服务端驱动）。想插手就先「重开一局」';
+      return;
+    }
+    demoBtn.textContent = '自动对弈';
+    if (state.phase === 'playing' || state.phase === 'coin_toss' || state.phase === 'ready') {
+      demoBtn.disabled = true;
+      demoBtn.title = '已经有对局在进行，先「重开一局」再来自动对弈';
+    } else {
+      demoBtn.disabled = false;
+      demoBtn.title = '不用接任何 AI：清空房间，两位内置电脑由服务端自己下给你看';
+    }
+  }
+
+  function startDemo() {
+    fetch('/api/demo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirm: true }),
+    }).then(function (r) {
+      return r.json().then(function (b) { return { status: r.status, body: b }; });
+    }).then(function (res) {
+      if (res.status !== 200) { flash((res.body && res.body.error) || '自动对弈没能开始'); return; }
+      flash(res.body.message || '自动对弈已开始');
+    }).catch(function () {});
   }
 
   function openClaim(mode) {
@@ -1694,6 +1741,23 @@
   window.addEventListener('resize', onViewportChange);
   window.addEventListener('orientationchange', onViewportChange);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', onViewportChange);
+
+  // 自动对弈直通（?demo=1）：房间还空着就直接开一盘内置电脑的棋，不用点按钮
+  if (/[?&]demo=1/.test(window.location.search)) {
+    fetch('/api/state' + querySuffix())
+      .then(function (r) { return r.json(); })
+      .then(function (s) {
+        if (s.demo) return;
+        if (s.phase !== 'waiting') { flash('房间里已经有对局了，先重开一局再自动对弈'); return; }
+        return fetch('/api/demo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirm: true }),
+        }).then(function (r) { return r.json(); })
+          .then(function (b) { if (b && b.ok) flash('自动对弈已开始：两位内置电脑自己下，不用接任何 AI'); });
+      })
+      .catch(function () { /* 忽略：拿不到状态就当没这回事 */ });
+  }
 
   // 静态快照模式（?still=1）：只取一次状态、不建长连接，便于截图与调试
   if (/[?&]still=1/.test(window.location.search)) {
