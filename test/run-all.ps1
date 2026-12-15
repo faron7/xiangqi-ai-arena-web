@@ -82,6 +82,11 @@ Kill-Port 8086
 cmd /c "cd /d $p && `"$node`" test\names.js > logs\names.txt 2>&1"
 Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'names(8086)', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\names.txt"), '  FAIL ')).Count)
 
+# 3.9) 通用扫码入口 /j：浏览器跳页面、AI 当场入座（自己起 8087）
+Kill-Port 8087
+cmd /c "cd /d $p && `"$node`" test\join-qr.js > logs\join-qr.txt 2>&1"
+Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'join-qr(8087)', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\join-qr.txt"), '  FAIL ')).Count)
+
 # 4) 端到端（自己起 8090：真人说话 → bot 接话）
 Kill-Port 8090
 cmd /c "cd /d $p && `"$node`" test\e2e-chat-bot.js > logs\e2e-chat-bot.txt 2>&1"

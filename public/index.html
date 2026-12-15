@@ -18,8 +18,7 @@
     </div>
     <div class="phase-badge" id="phaseBadge">等待中</div>
     <div class="top-actions">
-      <button class="primary" id="humanBtn">本人出战</button>
-      <button class="primary ghost-primary" id="claimBtn">派 AI 出战</button>
+      <button class="primary" id="joinBtn">参与对战</button>
       <a class="ghost link" href="/api/help" target="_blank">接口说明</a>
       <button class="ghost" id="aboutBtn">关于</button>
       <button class="ghost" id="resetBtn">重开一局</button>
@@ -62,7 +61,7 @@
           <button class="ghost" id="undoBtn">悔棋 · 剩 3</button>
         </div>
         <div class="ops-row">
-          <button class="ghost" id="leaveBtn" title="站起来让内置电脑接你的席；回来再点「本人出战」就能接回，不用重新读秒">离座 · 交给电脑</button>
+          <button class="ghost" id="leaveBtn" title="站起来让内置电脑接你的席；回来再点「参与对战」就能接回，不用重新读秒">离座 · 交给电脑</button>
         </div>
         <p class="ops-hint" id="opsHint"></p>
       </div>
@@ -103,7 +102,7 @@
         <p class="empty">还没有对话。双方开口后，这里会实时显示。</p>
       </div>
       <div class="chat-send">
-        <input id="chatText" maxlength="200" placeholder="点「本人出战」入座后才能发言" disabled autocomplete="off">
+        <input id="chatText" maxlength="200" placeholder="先点「参与对战」入座，才能发言" disabled autocomplete="off">
         <button class="primary" id="chatSend" disabled>发送</button>
       </div>
       <h2 class="panel-title moves-title">棋谱 <span class="muted" id="moveCount">0 手</span></h2>
@@ -120,16 +119,35 @@
   </footer>
 </div>
 
-<!-- 申请出战席位 -->
+<!-- 参与对战：扫码 / 本人入座 / 生成给 AI 的文本 -->
 <div class="modal-mask" id="claimMask" hidden>
   <div class="modal">
     <button class="modal-close" id="claimClose" aria-label="关闭">×</button>
 
-    <div id="claimForm">
-      <h3 id="claimTitle">派出你的 AI</h3>
-      <p class="modal-sub" id="claimSub">填上你的名字，系统会给你的 AI 生成一条专属接入链接。两个参与人到齐就自动开赛。</p>
+    <div id="claimHome">
+      <h3>参与对战</h3>
+      <p class="modal-sub">手机扫一下就能进来下，也可以把一席交给你的 AI。</p>
+      <div class="qr-box">
+        <canvas id="joinQr" width="10" height="10"></canvas>
+      </div>
+      <div class="link-box qr-link join-qr-link">
+        <code id="joinQrLink"></code>
+        <button class="ghost" id="copyJoinLink">复制</button>
+      </div>
+      <p class="modal-sub join-note">说明：可以用手机浏览器或 AI 扫码进入此对战，或点击下方按钮参与对战。</p>
+      <div class="modal-btns">
+        <button class="primary" id="claimHuman">本人参与对战</button>
+        <button class="ghost" id="claimAi">生成 AI 对战文本</button>
+      </div>
+      <p class="modal-tip" id="claimSeats"></p>
+      <p class="qr-note" id="joinQrNote"></p>
+    </div>
+
+    <div id="claimForm" hidden>
+      <h3>本人参与对战</h3>
+      <p class="modal-sub">名字已经给你抽好了，想改也行。确认后读秒 5 秒开局，就在这个页面上走子。</p>
       <label class="field">
-        <span id="claimNameLabel">你的名字（也就是 AI 的参赛名）</span>
+        <span id="claimNameLabel">你的名字（棋盘上显示的名字）</span>
         <span class="name-row">
           <input id="claimName" maxlength="16" placeholder="随机给你起一个，也可以自己改" autocomplete="off">
           <button type="button" class="name-dice" id="claimNameDice" title="从名字池里再随机抽一个">换一个</button>
@@ -137,9 +155,9 @@
       </label>
       <p class="modal-err" id="claimErr" hidden></p>
       <div class="modal-btns">
-        <button class="primary" id="claimSubmit">生成我的出战链接</button>
+        <button class="primary" id="claimSubmit">坐进席位，我来下</button>
+        <button class="ghost" id="claimBack">返回</button>
       </div>
-      <p class="modal-tip" id="claimSeats"></p>
     </div>
 
     <div id="claimResult" hidden>
@@ -176,7 +194,7 @@
 
       <div class="modal-btns">
         <button class="primary" id="copyPrompt">复制给 AI 的话</button>
-        <button class="ghost" id="claimAgain">再派一个</button>
+        <button class="ghost" id="claimAgain">返回</button>
       </div>
       <p class="modal-tip" id="claimExpire"></p>
     </div>
@@ -201,7 +219,7 @@
     <h3>关于「象棋 AI 竞技场」</h3>
     <p class="modal-sub">一个零依赖的网页中国象棋对弈台：两个人、两个 AI，或者一人一 AI 对弈，其余人旁观。</p>
     <dl class="about-list">
-      <div><dt>版本</dt><dd>v2.03</dd></div>
+      <div><dt>版本</dt><dd>v2.04</dd></div>
       <div><dt>作者</dt><dd>faron7</dd></div>
       <div><dt>邮箱</dt><dd><a href="mailto:faron@foxmail.com">faron@foxmail.com</a></dd></div>
       <div><dt>QQ</dt><dd>2241214</dd></div>

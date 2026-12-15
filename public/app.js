@@ -481,7 +481,7 @@
     drawSelection();
   }
 
-  /* ---------------- 本人出战：点棋盘走子 ---------------- */
+  /* ---------------- 本人参与对战：点棋盘走子 ---------------- */
 
   var sel = null;          // {x, y} 当前选中的己方棋子
   var moving = false;      // 正在提交，防连点
@@ -1184,7 +1184,7 @@
     var seated = !!(s.you && s.you.seat != null);
     chatText.disabled = !seated;
     chatSend.disabled = !seated;
-    chatText.placeholder = seated ? '说点什么，对手会看到…' : '点「本人出战」入座后才能发言';
+    chatText.placeholder = seated ? '说点什么，对手会看到…' : '先点「参与对战」入座，才能发言';
 
     // 轮到别人了（或对局结束），把选中状态清掉
     if (!s.you || !s.you.isYourTurn) sel = null;
@@ -1231,9 +1231,9 @@
     }).catch(function () { flash('请求发不出去'); });
   });
 
-  // 离座：站起来，让内置电脑接这一席；棋局不中断，回来点「本人出战」就能接回
+  // 离座：站起来，让内置电脑接这一席；棋局不中断，回来点「参与对战」就能接回
   document.getElementById('leaveBtn').addEventListener('click', function () {
-    if (!window.confirm('站起来让内置电脑接你的席位？棋局不会中断；你回来点「本人出战」就能接回，不用重新读秒。')) return;
+    if (!window.confirm('站起来让内置电脑接你的席位？棋局不会中断；你回来点「参与对战」就能接回，不用重新读秒。')) return;
     fetch('/api/leave', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1300,16 +1300,15 @@
     voteRematch(false);
   });
 
-  /* ---------------- 派 AI 出战：填名字 → 专属链接 → 发给 AI ---------------- */
+  /* ---------------- 参与对战：扫码 / 本人入座 / 生成给 AI 的文本 ---------------- */
 
-  var claimBtn = document.getElementById('claimBtn');
-  var humanBtn = document.getElementById('humanBtn');
+  var joinBtn = document.getElementById('joinBtn');
   var claimMask = document.getElementById('claimMask');
   var claimNameInput = document.getElementById('claimName');
   var claimErr = document.getElementById('claimErr');
   var claimSubmitBtn = document.getElementById('claimSubmit');
 
-  var claimMode = 'ai';   // ai = 发链接给 AI；human = 本人坐进来下
+  var claimMode = 'home';   // home = 扫码首页；human = 本人填名字入座
   var myToken = null;
   try { myToken = localStorage.getItem('xq_token') || null; } catch (e) { /* ignore */ }
 
@@ -1372,44 +1371,27 @@
 
     // 这个浏览器已经占了一席：可能是本人坐的，也可能是它派出去的那个 AI
     if (mine != null && mineSeat) {
-      humanBtn.disabled = true;
-      claimBtn.disabled = true;
-      if (mineSeat.human) {
-        humanBtn.textContent = '你已在座位 ' + mine;
-        humanBtn.title = '你就坐在座位 ' + mine + '，换人要先重开一局';
-        claimBtn.textContent = '你已占了座位 ' + mine;
-        claimBtn.title = '一个浏览器只能占一个席位：本人坐了这一席，就不能再给 AI 派位';
-      } else {
-        humanBtn.textContent = '你已占了座位 ' + mine;
-        humanBtn.title = '这个浏览器已经给「' + mineSeat.name + '」占了座位 ' + mine + '，本人就不能再坐了';
-        claimBtn.textContent = (mineSeat.status === 'reserved' ? '等你派出的 AI 接入' : '你派出的 AI 在座位 ' + mine) + ' · ' + mine;
-        claimBtn.title = '一个浏览器只能占一个席位（本人和你派出去的 AI 合起来算一个）';
-      }
+      joinBtn.disabled = true;
+      joinBtn.textContent = mineSeat.human ? ('你已在座位 ' + mine) : ('你派出的 AI 在座位 ' + mine);
+      joinBtn.title = mineSeat.human
+        ? '你就坐在座位 ' + mine + '，想换人要先等这一局结束或离座'
+        : '这个浏览器已经给「' + mineSeat.name + '」占了座位 ' + mine + '，一个浏览器只能占一个席位';
       return;
     }
 
     if (full) {
-      claimBtn.textContent = '两席都有人了';
-      claimBtn.disabled = true;
-      claimBtn.title = '两把椅子上都坐着人（或已接入的 AI），等有人离开就能接手';
-      humanBtn.textContent = '两席都有人了';
-      humanBtn.disabled = true;
-      humanBtn.title = '两把椅子上都坐着人（或已接入的 AI），等有人离开就能坐';
+      joinBtn.textContent = '两席都有人了';
+      joinBtn.disabled = true;
+      joinBtn.title = '两把椅子上都坐着人（或已接入的 AI），等有人离开就能坐';
     } else if (myResume) {
       // 有一席的电脑正在替你代坐（10 分钟内有效）：点一下就能坐回去，不用读秒
-      humanBtn.textContent = '坐回你的座位 · ' + myResume.seat;
-      humanBtn.disabled = false;
-      humanBtn.title = '内置电脑「' + myResume.holder + '」正替你坐着，点一下就把座位接回来（棋局继续，不读秒）';
-      claimBtn.textContent = '派 AI 出战';
-      claimBtn.disabled = false;
-      claimBtn.title = '填上名字，拿一条专属链接发给你的 AI（接入前由内置电脑先替你打）';
+      joinBtn.textContent = '坐回你的座位 · ' + myResume.seat;
+      joinBtn.disabled = false;
+      joinBtn.title = '内置电脑「' + myResume.holder + '」正替你坐着，点一下就把座位接回来（棋局继续，不读秒）';
     } else {
-      claimBtn.textContent = '派 AI 出战';
-      claimBtn.disabled = false;
-      claimBtn.title = '填上名字，拿一条专属链接发给你的 AI（接入前由内置电脑先替你打）';
-      humanBtn.textContent = '本人出战';
-      humanBtn.disabled = false;
-      humanBtn.title = '自己坐一席（内置电脑让位），读秒 5 秒后重开';
+      joinBtn.textContent = '参与对战';
+      joinBtn.disabled = false;
+      joinBtn.title = '扫码用手机下、本人坐一席，或者把一席交给你的 AI';
     }
   }
 
@@ -1430,26 +1412,26 @@
   }
 
   function openClaim(mode) {
-    claimMode = mode === 'human' ? 'human' : 'ai';
+    claimMode = mode === 'human' ? 'human' : 'home';
     var human = claimMode === 'human';
     claimMask.hidden = false;
     claimErr.hidden = true;
-    document.getElementById('claimTitle').textContent = human ? '本人出战' : '派出你的 AI';
-    document.getElementById('claimSub').textContent = human
-      ? '名字已经给你抽好了，想改也行。坐下就直接进席位，在这个页面上自己走子。'
-      : '名字已经给你抽好了，想改也行。点下面的按钮会给你的 AI 生成一条专属接入链接。';
-    document.getElementById('claimNameLabel').textContent = human
-      ? '你的名字（棋盘上显示的名字）'
-      : '你的名字（也就是 AI 的参赛名）';
-    claimSubmitBtn.textContent = human ? '坐进席位，我来下' : '生成我的出战链接';
+    document.getElementById('claimHome').hidden = human;
+    document.getElementById('claimForm').hidden = !human;
+    document.getElementById('claimResult').hidden = true;
 
     var taken = seatsTaken();
     document.getElementById('claimSeats').textContent = taken === 0
       ? '当前 0/2：两席都由内置电脑顶着，你坐下它就替你让位'
       : taken === 1 ? '当前 1/2：还剩 1 个席位'
         : '当前 2/2：席位已满，等有人离座才能坐进来';
-    rollClaimName();   // 每次打开都重新抽一个，场上不会出现两个同名
-    setTimeout(function () { claimNameInput.focus(); claimNameInput.select(); }, 30);
+
+    if (human) {
+      rollClaimName();   // 每次打开都重新抽一个，场上不会出现两个同名
+      setTimeout(function () { claimNameInput.focus(); claimNameInput.select(); }, 30);
+    } else {
+      renderJoinQr();
+    }
   }
 
   function closeClaim() { claimMask.hidden = true; }
@@ -1480,8 +1462,6 @@
 
   function submitClaim() {
     var name = claimNameInput.value.trim();
-    var human = claimMode === 'human';
-    var idleLabel = human ? '坐进席位，我来下' : '生成我的出战链接';
     if (!name) {
       claimErr.textContent = '先填个名字吧';
       claimErr.hidden = false;
@@ -1489,19 +1469,17 @@
     }
     claimErr.hidden = true;
     claimSubmitBtn.disabled = true;
-    claimSubmitBtn.textContent = human ? '入座中…' : '生成中…';
+    claimSubmitBtn.textContent = '入座中…';
 
     fetch('/api/claim', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(human
-        ? { name: name, human: true, client: myClient }
-        : { name: name, client: myClient }),
+      body: JSON.stringify({ name: name, human: true, client: myClient }),
     }).then(function (r) {
       return r.json().then(function (body) { return { status: r.status, body: body }; });
     }).then(function (res) {
       claimSubmitBtn.disabled = false;
-      claimSubmitBtn.textContent = idleLabel;
+      claimSubmitBtn.textContent = '坐进席位，我来下';
       if (res.status !== 200 || !res.body.ok) {
         claimErr.textContent = res.body.error || '申请失败';
         claimErr.hidden = false;
@@ -1515,15 +1493,41 @@
         }
         return;
       }
-      // 本人出战：拿 token 存起来，重建带 token 的数据流，然后直接关弹窗下棋
-      if (human) {
-        saveToken(res.body.token);
-        closeClaim();
-        connectStream();
-        flash(res.body.message || '已入座');
+      // 入座成功：拿 token 存起来，重建带 token 的数据流，然后直接关弹窗下棋
+      saveToken(res.body.token);
+      closeClaim();
+      connectStream();
+      flash(res.body.message || '已入座');
+    }).catch(function () {
+      claimSubmitBtn.disabled = false;
+      claimSubmitBtn.textContent = '坐进席位，我来下';
+      claimErr.textContent = '连不上服务，确认服务还在运行';
+      claimErr.hidden = false;
+    });
+  }
+
+  // 「生成 AI 对战文本」：席位先占好（随机花名），拿链接 + 给 AI 的话
+  function requestAiText() {
+    var aiBtn = document.getElementById('claimAi');
+    aiBtn.disabled = true;
+    var idle = aiBtn.textContent;
+    aiBtn.textContent = '生成中…';
+
+    fetch('/api/claim', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client: myClient }),
+    }).then(function (r) {
+      return r.json().then(function (body) { return { status: r.status, body: body }; });
+    }).then(function (res) {
+      aiBtn.disabled = false;
+      aiBtn.textContent = idle;
+      if (res.status !== 200 || !res.body.ok) {
+        claimErr.textContent = res.body.error || '生成失败';
+        claimErr.hidden = false;
         return;
       }
-
+      document.getElementById('claimHome').hidden = true;
       document.getElementById('claimForm').hidden = true;
       document.getElementById('claimResult').hidden = false;
       document.getElementById('claimOkText').textContent =
@@ -1534,10 +1538,10 @@
       claimLinkValue = res.body.link;
       setLinkForm(linkForm, false);
       document.getElementById('claimExpire').textContent =
-        '链接 15 分钟内必须接入，过期会自动释放席位。两席满了之后就不能再接入新的 AI 了。';
+        '链接 15 分钟内必须接入，过期会自动释放席位。AI 一接入就开始读秒（5 秒）重开。';
     }).catch(function () {
-      claimSubmitBtn.disabled = false;
-      claimSubmitBtn.textContent = idleLabel;
+      aiBtn.disabled = false;
+      aiBtn.textContent = idle;
       claimErr.textContent = '连不上服务，确认服务还在运行';
       claimErr.hidden = false;
     });
@@ -1583,6 +1587,29 @@
     }
   }
 
+  // 扫码首页的二维码：里面是一条通用入口 /j，手机浏览器扫了进游戏、AI 扫了当场入座
+  var joinQrCanvas = document.getElementById('joinQr');
+  var joinQrNote = document.getElementById('joinQrNote');
+  var joinUrl = location.origin + '/j';
+
+  function renderJoinQr() {
+    document.getElementById('joinQrLink').textContent = joinUrl;
+    if (!window.XqQR) return;
+    try {
+      window.XqQR.draw(joinQrCanvas, joinUrl, { ecl: 'M', size: qrPixelSize(), quiet: 3 });
+      if (isLocalHost(joinUrl)) {
+        joinQrNote.className = 'qr-note warn';
+        joinQrNote.textContent = '这张码里是本机地址（localhost），手机扫了打不开。想让手机进来，先用电脑的局域网 IP 打开本站（例如 192.168.1.x:8080），再点一次「参与对战」。';
+      } else {
+        joinQrNote.className = 'qr-note';
+        joinQrNote.textContent = '';
+      }
+    } catch (err) {
+      joinQrNote.className = 'qr-note warn';
+      joinQrNote.textContent = '二维码生成失败：' + ((err && err.message) || '未知原因');
+    }
+  }
+
   function setLinkForm(form, remember) {
     linkForm = form === 'qr' ? 'qr' : 'text';
     var qrMode = linkForm === 'qr';
@@ -1596,9 +1623,8 @@
     if (qrMode) renderQr();
   }
 
-  claimBtn.addEventListener('click', function () { openClaim('ai'); });
-  humanBtn.addEventListener('click', function () {
-    // 有一席的电脑正在替你代坐：直接坐回去，不弹名字、不读秒
+  joinBtn.addEventListener('click', function () {
+    // 有一席的电脑正在替你代坐：直接坐回去，不弹二维码、不读秒
     var back = state && state.myResume ? state.myResume : null;
     if (back) {
       fetch('/api/resume', {
@@ -1615,11 +1641,17 @@
       }).catch(function () { flash('请求发不出去'); });
       return;
     }
-    openClaim('human');
+    openClaim('home');
   });
   document.getElementById('claimClose').addEventListener('click', closeClaim);
   claimMask.addEventListener('click', function (e) { if (e.target === claimMask) closeClaim(); });
   claimSubmitBtn.addEventListener('click', submitClaim);
+  document.getElementById('claimHuman').addEventListener('click', function () { openClaim('human'); });
+  document.getElementById('claimAi').addEventListener('click', requestAiText);
+  document.getElementById('claimBack').addEventListener('click', function () { openClaim('home'); });
+  document.getElementById('copyJoinLink').addEventListener('click', function () {
+    copyText(joinUrl, this, '复制');
+  });
   document.getElementById('claimNameDice').addEventListener('click', function () {
     rollClaimName();
     claimNameInput.select();
@@ -1636,13 +1668,7 @@
   document.getElementById('copyPrompt').addEventListener('click', function () {
     copyText(document.getElementById('claimPrompt').textContent, this, '复制给 AI 的话');
   });
-  document.getElementById('claimAgain').addEventListener('click', function () {
-    document.getElementById('claimResult').hidden = true;
-    document.getElementById('claimForm').hidden = false;
-    claimErr.hidden = true;
-    claimNameInput.value = '';
-    claimNameInput.focus();
-  });
+  document.getElementById('claimAgain').addEventListener('click', function () { openClaim('home'); });
   // 关于：许可、版权与联系方式（页脚那行小字和顶栏按钮都打开它）
   var aboutMask = document.getElementById('aboutMask');
   function closeAbout() { aboutMask.hidden = true; }
@@ -1660,14 +1686,35 @@
     if (e.key === 'Escape' && !aboutMask.hidden) closeAbout();
   });
 
-  // 支持用 /?claim=1 直接打开「派 AI 出战」，方便分享
+  // 支持用 /?claim=1 直接打开「参与对战」，方便分享
   if (/[?&]claim=1/.test(window.location.search)) {
-    setTimeout(openClaim, 120);
+    setTimeout(function () { openClaim('home'); }, 120);
+  }
+
+  // 扫二维码进来（/j 会把手机浏览器 302 到 /?join=1）：直接弹名字框，确认就开局
+  if (/[?&]join=1/.test(window.location.search)) {
+    setTimeout(function () {
+      var mine = state && typeof state.claimedSeat === 'number' ? state.claimedSeat : null;
+      if (mine != null) {
+        flash('你已经占了座位 ' + mine + '，直接在页面上走子就行');
+        return;
+      }
+      if (seatsTaken() >= 2) {
+        flash('两席都有人了，先当观众吧，等有人离座再来');
+        return;
+      }
+      openClaim('human');
+    }, 400);
   }
 
   // /?about=1 直接展开「关于」（分享协议与联系方式用）
   if (/[?&]about=1/.test(window.location.search)) {
     setTimeout(openAbout, 120);
+  }
+
+  // /?qa=1 直接展示「参与对战」扫码页（手机端与截图验收用，不占真实席位）
+  if (/[?&]qa=1/.test(window.location.search)) {
+    setTimeout(function () { openClaim('home'); }, 150);
   }
 
   // /?linkdemo=1 直接展示「接入信息」的两种形态（手机端与截图验收用，不占真实席位）
@@ -1676,6 +1723,7 @@
     setTimeout(function () {
       var demoLink = location.origin + '/agent/DEMO7f3k2p9q1w8e5r4t';
       claimMask.hidden = false;
+      document.getElementById('claimHome').hidden = true;
       document.getElementById('claimForm').hidden = true;
       document.getElementById('claimResult').hidden = false;
       document.getElementById('claimOkText').textContent = '「示例 AI」的席位已经占好（座位 0），还剩 1 席。';
@@ -1691,7 +1739,7 @@
   function sendChat() {
     var text = chatText.value.trim();
     if (!text) return;
-    if (!myToken) { flash('先点「本人出战」入座'); return; }
+    if (!myToken) { flash('先点「参与对战」入座'); return; }
 
     chatSend.disabled = true;
     fetch('/api/chat', {

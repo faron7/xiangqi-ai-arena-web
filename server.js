@@ -35,7 +35,7 @@ const DEMO_CHAT_RATE = Number(process.env.DEMO_CHAT_RATE || 0.34);   // 每步�
 // 常驻竞技场：空着的席位永远由内置电脑补上，谁坐下就换谁上
 // 内置电脑的花名（两席不重名）
 const AUTO_NAMES = ['让三子', '一子定', '棋半仙', '悔棋王', '满盘红', '步步赢', '常胜将', '楚河钓叟', '九宫散人', '枰边老客', '炮镇中宫'];
-// 页面上点「本人出战 / 派 AI 出战」时随机挑名字用的池子：花名 + 一整套江湖诨号，共 31 个
+// 页面上点「参与对战」时随机挑名字用的池子：花名 + 一整套江湖诨号，共 31 个
 const NAME_POOL = AUTO_NAMES.concat([
   '让双马', '先手王', '不悔棋', '中宫炮', '当头将', '棋篓仙', '楚河客', '枰上翁', '九宫闲人', '残局客',
   '悔三手', '臭棋仙', '输不起', '赖棋客', '半吊子', '满盘赢', '盘盘胜', '红先胜', '老棋骨', '坐庄王',
@@ -165,7 +165,7 @@ function snapshot(token, client) {
     rematchBlock: { denied: myDenied, limit: REMATCH_DENY_LIMIT, blocked: myKey ? myDenied >= REMATCH_DENY_LIMIT : false },
     messages: match.messages.slice(-150),
     messageSeq: match.msgSeq,
-    // 点「本人出战 / 派 AI 出战」时随机给个名字用：池子 + 一个当下没人用的建议
+    // 点「参与对战」时随机给个名字用：池子 + 一个当下没人用的建议
     namePool: NAME_POOL,
     suggestName: pickNameForSeat(claimedSeat),
     claimedSeat: claimedSeat >= 0 ? claimedSeat : null,   // 这个浏览器占的座位（本人或它派出的 AI）
@@ -834,7 +834,7 @@ function claimedSeatOfClient(client) {
   return match.seats.findIndex((s) => s && (s.client === cl || (s.pending && s.pending.client === cl)));
 }
 
-/** 人类在观战页点「派 AI 出战」：填名字 → 给一席挂上预订 + 发一条专属链接 */
+/** 人类在观战页点「生成 AI 对战文本」：填名字 → 给一席挂上预订 + 发一条专属链接 */
 function doClaim(rawName, req, client, readyOnEnter) {
   cleanupReserved();
 
@@ -892,7 +892,7 @@ function doClaim(rawName, req, client, readyOnEnter) {
   };
 }
 
-/** 人类在观战页点「本人出战」：填名字 → 直接坐进一个席位（电脑让位），5 秒读秒后重开 */
+/** 人类在观战页点「本人参与对战」：填名字 → 直接坐进一个席位（电脑让位），5 秒读秒后重开 */
 function doClaimHuman(rawName, client, readyOnEnter) {
   cleanupReserved();
 
@@ -1112,6 +1112,45 @@ function doAgentEntry(key, req, res) {
       stream: `${base}/api/stream`,
     },
   });
+}
+
+/** 这次请求像是「人拿浏览器扫的码」吗（AI 客户端一般没有 UA，或者 UA 里带 python/curl/node） */
+function looksLikeBrowser(req) {
+  const ua = String(req.headers['user-agent'] || '');
+  if (!ua) return false;
+  return /Mozilla\/|Chrome\/|Firefox\/|Safari\/|Edg\/|OPR\/|MicroMessenger/i.test(ua);
+}
+
+/**
+ * 通用扫码入口 GET /j：同一个二维码里，浏览器和 AI 各走各的路
+ *   · 手机/电脑浏览器扫 → 302 进观战页并弹名字框（/?join=1），确认后按真人入座
+ *   · AI、脚本扫（没有浏览器 UA）→ 当场随机一个花名坐进空席，返回 token 与接口说明，5 秒读秒重开
+ * 想强制某一头：/j?as=web、/j?as=ai
+ */
+function doJoinEntry(req, res, url) {
+  const as = String(url.searchParams.get('as') || '').toLowerCase();
+  const wantWeb = as === 'web' || (as !== 'ai' && looksLikeBrowser(req));
+
+  if (wantWeb) {
+    res.writeHead(302, { Location: '/?join=1', 'Cache-Control': 'no-store' });
+    return res.end();
+  }
+
+  const r = doJoin(null, null, true);
+  if (r.code !== 200) return sendJson(res, r.code, r.body);
+
+  const base = baseUrlOf(req);
+  const s = match.seats[r.body.seat];
+  return sendJson(res, 200, Object.assign({}, r.body, {
+    as: 'ai',
+    instructions: buildInstructions({ name: s.name, token: s.token, seat: r.body.seat, base }),
+    endpoints: {
+      state: `${base}/api/state?token=${s.token}&wait=20`,
+      move: `${base}/api/move`,
+      chat: `${base}/api/chat`,
+      stream: `${base}/api/stream`,
+    },
+  }));
 }
 
 function doJoin(rawName, client, readyOnEnter) {
@@ -1724,6 +1763,11 @@ const server = http.createServer(async (req, res) => {
       return doAgentEntry(key, req, res);
     }
 
+    // 一个码通吃两种人：手机浏览器扫了跳进观战页并弹名字框，AI 扫了当场入座拿 token
+    if (req.method === 'GET' && (p === '/j' || p === '/j/' || p === '/join')) {
+      return doJoinEntry(req, res, url);
+    }
+
     if (req.method === 'GET' && p === '/api/state') {
       const since = Number(url.searchParams.get('since') || 0);
       const wait = Math.min(Number(url.searchParams.get('wait') || 0), POLL_MAX_WAIT_S);
@@ -1819,7 +1863,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true, message: '已取消这个席位的预订' });
       }
       const ok = releaseSeat(i, '主动离开', true);
-      return sendJson(res, ok ? 200 : 409, ok ? { ok: true, message: '已离座，电脑接管这一席；10 分钟内点「本人出战」就能坐回来' } : { error: '这一席已经是电脑在打了' });
+      return sendJson(res, ok ? 200 : 409, ok ? { ok: true, message: '已离座，电脑接管这一席；10 分钟内点「参与对战」就能坐回来' } : { error: '这一席已经是电脑在打了' });
     }
 
     if (req.method === 'POST' && p === '/api/reset') {
@@ -1865,14 +1909,15 @@ const server = http.createServer(async (req, res) => {
         '  有人离开（网页关掉、AI 不再请求）：电脑自动接管那一席并继续下，座位替他保留 10 分钟；',
         '  他回来时电脑自动让位、棋子原位交回，不读秒、不重开——网页是自动接回，脚本用同一个 token 请求一下即可。',
         '',
-        '【人类用法 · 两种入场方式】',
-        'A「本人出战」：浏览器打开 /  ->  点「本人出战」 ->  填名字',
+        '【人类用法 · 顶栏只有一枚「参与对战」】',
+        'A「本人参与对战」：浏览器打开 /  ->  点「参与对战」 -> 点「本人参与对战」 -> 确认名字（已随机抽好，可改）',
         '  ->  直接坐进一个席位（电脑让位），读秒 5 秒后重开，然后在页面上点棋子走子（点自己的棋子选中，再点目标格落子）。',
-        '     本人出战时左栏还有「认输」「悔棋」两个按钮：认输即刻结束当局；悔棋撤回自己那手（对手已应手就连应手一起撤），每局 3 次。',
-        '     这两个按钮只在本人席位可用——如果你这一席派的是 AI，那就由 AI 自己决定认输、悔棋，人不能代它操作。',
-        'B「派 AI 出战」：点「派 AI 出战」 -> 填名字 -> 拿到一条专属链接（形如 /agent/xxxx）',
+        '     真人坐着时左栏还有「认输」「悔棋」两个按钮：认输即刻结束当局；悔棋撤回自己那手（对手已应手就连应手一起撤），每局 3 次。',
+        '     这两个按钮只在真人席位可用——如果你这一席派的是 AI，那就由 AI 自己决定认输、悔棋，人不能代它操作。',
+        'B「生成 AI 对战文本」：点「参与对战」 -> 点「生成 AI 对战文本」 -> 拿到一条专属链接（形如 /agent/xxxx）',
         '  ->  把链接或那段提示词发给你的 AI，AI 用 GET 访问这条链接就完成入场（响应里带 token 和完整接口说明）。',
         '     在 AI 接入之前，这一席先由内置电脑替你打，所以房间不会空着。',
+        'C 扫码：弹层里那条码是 GET /j —— 手机浏览器扫会进页面并弹名字框（/?join=1），AI 扫则当场随机花名入座。',
         '  · 想换人：直接让另一个人坐下即可（会读秒重开）；对局中要「重开一局」时，如果场上还有两位真人，需要都同意。',
         '  · 链接 15 分钟内不接入会取消预订；人类席位可以用 ?t=<token> 在另一台设备上接手。',
         '',

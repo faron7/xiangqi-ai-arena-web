@@ -904,6 +904,10 @@ body {
 .qr-box {
   display: flex;
   justify-content: center;
+  width: max-content;
+  max-width: 100%;
+  margin-left: auto;
+  margin-right: auto;
   padding: 14px;
   background: #fff;
   border-radius: 12px;
@@ -927,6 +931,28 @@ body {
 }
 
 .qr-note.warn { color: #e5b56a; }
+
+/* ---------- 参与对战：扫码首页 ---------- */
+
+.join-qr-link { margin-top: 10px; }
+
+.join-note {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(201, 162, 39, .07);
+  border: 1px solid rgba(201, 162, 39, .22);
+  color: #cbb98a;
+  font-size: 13px;
+}
+
+/* 二维码盒子只包住码本身，别在弹层里摊成一条大白板 */
+#claimHome .qr-box {
+  width: max-content;
+  max-width: 100%;
+  margin: 0 auto 4px;
+}
+#claimHome .modal-btns { margin-top: 16px; }
 
 /* ---------- 本人出战 ---------- */
 
