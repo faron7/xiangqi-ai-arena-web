@@ -33,7 +33,13 @@ const DEMO_MOVE_JITTER = Math.max(0, Math.min(0.9, Number(process.env.DEMO_MOVE_
 const DEMO_CHAT_RATE = Number(process.env.DEMO_CHAT_RATE || 0.34);   // 每步之后说话的几率
 
 // 常驻竞技场：空着的席位永远由内置电脑补上，谁坐下就换谁上
+// 内置电脑的花名（两席不重名）
 const AUTO_NAMES = ['让三子', '一子定', '棋半仙', '悔棋王', '满盘红', '步步赢', '常胜将', '楚河钓叟', '九宫散人', '枰边老客', '炮镇中宫'];
+// 页面上点「本人出战 / 派 AI 出战」时随机挑名字用的池子：花名 + 一整套江湖诨号，共 31 个
+const NAME_POOL = AUTO_NAMES.concat([
+  '让双马', '先手王', '不悔棋', '中宫炮', '当头将', '棋篓仙', '楚河客', '枰上翁', '九宫闲人', '残局客',
+  '悔三手', '臭棋仙', '输不起', '赖棋客', '半吊子', '满盘赢', '盘盘胜', '红先胜', '老棋骨', '坐庄王',
+]);
 const RESTART_DELAY_MS = Number(process.env.RESTART_DELAY_MS || 5000);   // 有人坐下后「N 秒后自动重开」的读秒
 const RESUME_TTL_MS = Number(process.env.RESUME_TTL_MS || 10 * 60 * 1000); // 离开后座位替他保留多久（回来直接接回，不用读秒）
 const HUMAN_GRACE_MS = Number(process.env.HUMAN_GRACE_MS || 12000);        // 网页断开的宽限：这么久没连回来才把座位交给电脑
@@ -159,6 +165,9 @@ function snapshot(token, client) {
     rematchBlock: { denied: myDenied, limit: REMATCH_DENY_LIMIT, blocked: myKey ? myDenied >= REMATCH_DENY_LIMIT : false },
     messages: match.messages.slice(-150),
     messageSeq: match.msgSeq,
+    // 点「本人出战 / 派 AI 出战」时随机给个名字用：池子 + 一个当下没人用的建议
+    namePool: NAME_POOL,
+    suggestName: pickNameForSeat(claimedSeat),
     claimedSeat: claimedSeat >= 0 ? claimedSeat : null,   // 这个浏览器占的座位（本人或它派出的 AI）
     undoLeft: match.undoLeft,     // 本局还剩几次悔棋（全局共享额度，只有真人席位能花）
     undoLimit: UNDO_LIMIT,
@@ -288,11 +297,19 @@ function clearAutoReset() {
 /* ---------------- 常驻竞技场：空席位永远由内置电脑补上 ---------------- */
 
 /** 挑一个没被另一个座位用掉的花名 */
+/** 内置电脑取名字：先只在自己那套花名里挑，挑不到再从整套名字池里挑，都要避开场上已有的名字 */
 function pickAutoName(except) {
-  const used = [except, ...match.seats.map((s) => (s && s.auto ? s.name : null))]
-    .filter((n) => n && AUTO_NAMES.includes(n));
-  const pool = AUTO_NAMES.filter((n) => !used.includes(n));
-  const list = pool.length ? pool : AUTO_NAMES;
+  const used = [];
+  for (let i = 0; i < 2; i++) {
+    const s = match.seats[i];
+    if (!s) continue;
+    if (s.name) used.push(s.name);
+    if (s.pending && s.pending.name) used.push(s.pending.name);
+  }
+  if (except) used.push(except);
+  const freeOwn = AUTO_NAMES.filter((n) => !used.includes(n));
+  const freeAll = NAME_POOL.filter((n) => !used.includes(n));
+  const list = freeOwn.length ? freeOwn : (freeAll.length ? freeAll : NAME_POOL);
   return list[crypto.randomInt(list.length)];
 }
 
@@ -505,6 +522,27 @@ function engineKick() {
   engineSchedule(engineDelay());
 }
 
+/** 挑一句「最近没说过」的台词：本类别的池子挑空了就去别的类别借，保证不跟最近 12 句撞车 */
+function engineLine(kind) {
+  const recent = match.engine.recent || (match.engine.recent = []);
+  const order = [kind, 'mid', 'idle', 'open', 'capture', 'check', 'end'];
+  for (const k of order) {
+    const pool = (DEMO.LINES && DEMO.LINES[k]) || [];
+    const free = pool.filter((t) => recent.indexOf(t) < 0);
+    if (free.length) {
+      const text = free[Math.floor(Math.random() * free.length)];
+      recent.push(text);
+      if (recent.length > 12) recent.shift();
+      return text;
+    }
+  }
+  // 全部台词都在最近 12 句里（池子太小）：只能复用，但仍然往后挪一格，尽量错开
+  const text = DEMO.pickLine(kind);
+  recent.push(text);
+  if (recent.length > 12) recent.shift();
+  return text;
+}
+
 /** 内置电脑说一句话（走子之后的机会型发言，不阻塞走子） */
 function engineSpeak(seat, info) {
   const s = match.seats[seat];
@@ -521,11 +559,7 @@ function engineSpeak(seat, info) {
   said[seat] = true;
 
   // 两位电脑共用一份「最近说过」的记录，避免一边说完整另一边照抄一遍
-  const recent = match.engine.recent || (match.engine.recent = []);
-  let text = DEMO.pickLine(kind);
-  for (let i = 0; i < 8 && recent.indexOf(text) >= 0; i++) text = DEMO.pickLine(kind);
-  recent.push(text);
-  if (recent.length > 12) recent.shift();
+  const text = engineLine(kind);
 
   const r = doChat({ token: s.token, text });
   if (r.code === 429) {
@@ -628,6 +662,40 @@ function cleanupReserved() {
 /** 两席都到齐（现在永远成立：空位一直有电脑补） */
 function bothActive() {
   return !!(match.seats[0] && match.seats[1] && match.seats[0].status === 'active' && match.seats[1].status === 'active');
+}
+
+/* ---------------- 参赛名：同一个场子里不能出现两个一样的名字 ---------------- */
+
+/** 场上已占用的名字（座位上的、以及还没接入的预订） */
+function namesInUse(exceptSeat) {
+  const out = [];
+  for (let i = 0; i < 2; i++) {
+    if (i === exceptSeat) continue;
+    const s = match.seats[i];
+    if (!s) continue;
+    if (s.name) out.push(s.name);
+    if (s.pending && s.pending.name) out.push(s.pending.name);
+  }
+  return out;
+}
+
+/** 从名字池里随机挑一个场上还没人用的；alsoAvoid 里的名字也排除（比如这一席原来那只电脑的花名）；池子挑完了就加个序号兜底 */
+function pickFreeName(exceptSeat, alsoAvoid) {
+  const used = namesInUse(exceptSeat);
+  if (alsoAvoid) for (const n of alsoAvoid) if (n && !used.includes(n)) used.push(n);
+  const free = NAME_POOL.filter((n) => !used.includes(n));
+  if (free.length) return free[crypto.randomInt(free.length)];
+  for (let k = 2; k < 100; k++) {
+    const n = `${NAME_POOL[crypto.randomInt(NAME_POOL.length)]}${k}`;
+    if (!used.includes(n)) return n;
+  }
+  return '棋客' + crypto.randomInt(1000);
+}
+
+/** 新来的坐进 target 席时自动取名：别的座位 + 这一席原来那只电脑的花名，都避开 */
+function pickNameForSeat(target) {
+  const own = target >= 0 && match.seats[target] ? match.seats[target].name : null;
+  return pickFreeName(target, own ? [own] : null);
 }
 
 /* ---------------- 已被吃掉的子（左栏展示用） ---------------- */
@@ -785,17 +853,18 @@ function doClaim(rawName, req, client, readyOnEnter) {
     };
   }
 
-  const name = normalizeName(rawName);
-  if (!name) return { code: 400, body: { error: '请先填一个名字（1-16 个字）' } };
-  const nameTaken = match.seats.some((s) => s && !s.auto && s.name === name)
-    || match.seats.some((s) => s && s.pending && s.pending.name === name);
-  if (nameTaken) {
-    return { code: 409, body: { error: `「${name}」这个名字已经被占了，换一个吧` } };
-  }
-
   const target = seatForNewcomer();
   if (target < 0) {
     return { code: 409, body: { error: '两席已满：两把椅子上都坐着人（或者已经接入的 AI），等有人离开再坐吧' } };
+  }
+
+  // 不填名字就随机给一个：场上有人的名字一律避开，不会出现两个同名
+  const name = normalizeName(rawName) || pickNameForSeat(target);
+  if (namesInUse(target).includes(name)) {
+    return {
+      code: 409,
+      body: { error: `「${name}」这个名字已经被占了，换一个吧`, suggestions: [pickNameForSeat(target)] },
+    };
   }
 
   const seat = match.seats[target];
@@ -856,23 +925,25 @@ function doClaimHuman(rawName, client, readyOnEnter) {
       }),
     };
   }
-  if (!name) return { code: 400, body: { error: '请先填一个名字（1-16 个字）' } };
-  const nameTaken = match.seats.some((s) => s && !s.auto && s.name === name)
-    || match.seats.some((s) => s && s.pending && s.pending.name === name);
-  if (nameTaken) {
-    return { code: 409, body: { error: `「${name}」这个名字已经被占了，换一个吧` } };
-  }
-
   const target = seatForNewcomer();
   if (target < 0) {
     return { code: 409, body: { error: '两席已满：两把椅子上都坐着人（或者已经接入的 AI），等有人离开再坐吧' } };
+  }
+
+  // 不填名字就随机给一个；填了但和别人撞名直接拒绝，场上不允许两个同名
+  const finalName = name || pickNameForSeat(target);
+  if (namesInUse(target).includes(finalName)) {
+    return {
+      code: 409,
+      body: { error: `「${finalName}」这个名字已经被占了，换一个吧`, suggestions: [pickNameForSeat(target)] },
+    };
   }
 
   const old = match.seats[target];
   const token = crypto.randomBytes(16).toString('hex');
   match.seats[target] = {
     seat: target,
-    name,
+    name: finalName,
     token,
     color: null,          // 马上要重开，颜色由新的定先手决定
     joinedAt: Date.now(),
@@ -886,20 +957,20 @@ function doClaimHuman(rawName, client, readyOnEnter) {
     readyOnEnter: readyOnEnter === true,
     claimAt: Date.now(),
   };
-  log(`人类坐进席位：${name}（座位 ${target}），电脑「${old.name}」让位`);
-  beginRestart({ name, seat: target, human: true });
+  log(`人类坐进席位：${finalName}（座位 ${target}），电脑「${old.name}」让位`);
+  beginRestart({ name: finalName, seat: target, human: true });
 
   return {
     code: 200,
     body: {
       ok: true,
       seat: target,
-      name,
+      name: finalName,
       token,
       phase: match.phase,
       restartAt: match.restart ? match.restart.at : 0,
       remainingSeats: match.seats.filter((s) => s.auto && !s.pending).length,
-      message: `「${name}」已坐下，棋局 ${Math.max(1, Math.round(RESTART_DELAY_MS / 1000))} 秒后自动重开`,
+      message: `「${finalName}」已坐下，棋局 ${Math.max(1, Math.round(RESTART_DELAY_MS / 1000))} 秒后自动重开`,
     },
   };
 }
@@ -1054,11 +1125,12 @@ function doJoin(rawName, client, readyOnEnter) {
   const target = seatForNewcomer();
   if (target < 0) return { code: 409, body: { error: '两席已满：两把椅子上都坐着人（或者已经接入的 AI）' } };
 
-  const name = normalizeName(rawName) || `AI-${target + 1}`;
-  const nameTaken = match.seats.some((s) => s && !s.auto && s.name === name)
-    || match.seats.some((s) => s && s.pending && s.pending.name === name);
-  if (nameTaken) {
-    return { code: 409, body: { error: `「${name}」这个名字已经被占了，换一个吧` } };
+  const name = normalizeName(rawName) || pickNameForSeat(target);
+  if (namesInUse(target).includes(name)) {
+    return {
+      code: 409,
+      body: { error: `「${name}」这个名字已经被占了，换一个吧`, suggestions: [pickNameForSeat(target)] },
+    };
   }
 
   const old = match.seats[target];

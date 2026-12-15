@@ -77,6 +77,11 @@ Kill-Port 8085
 cmd /c "cd /d $p && `"$node`" test\arena-seat.js > logs\arena-seat.txt 2>&1"
 Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'arena-seat(8085)', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\arena-seat.txt"), '  FAIL ')).Count)
 
+# 3.8) 参赛名：名字池 31 个 / 随机取名 / 场上不重名（自己起 8086）
+Kill-Port 8086
+cmd /c "cd /d $p && `"$node`" test\names.js > logs\names.txt 2>&1"
+Note ("{0,-22} exit={1,-3} FAIL={2}" -f 'names(8086)', $LASTEXITCODE, ([regex]::Matches([IO.File]::ReadAllText("$p\logs\names.txt"), '  FAIL ')).Count)
+
 # 4) 端到端（自己起 8090：真人说话 → bot 接话）
 Kill-Port 8090
 cmd /c "cd /d $p && `"$node`" test\e2e-chat-bot.js > logs\e2e-chat-bot.txt 2>&1"

@@ -815,6 +815,24 @@ body {
 }
 .field input:focus { border-color: rgba(201, 162, 39, .7); box-shadow: 0 0 0 3px rgba(201, 162, 39, .12); }
 
+/* 名字输入 + 「换一个」：名字从名字池里随机抽，场上不允许重名 */
+.field span.name-row { display: flex; gap: 8px; margin-bottom: 0; }
+.field span.name-row input { flex: 1 1 auto; min-width: 0; }
+.name-dice {
+  flex: 0 0 auto;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid #313c4a;
+  background: #131a23;
+  color: #c8b273;
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.name-dice:hover { border-color: rgba(201, 162, 39, .6); color: #f0e0b4; }
+.name-dice:active { transform: translateY(1px); }
+
 .modal-btns { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
 
 .link-box {

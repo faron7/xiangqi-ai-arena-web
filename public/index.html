@@ -130,7 +130,10 @@
       <p class="modal-sub" id="claimSub">填上你的名字，系统会给你的 AI 生成一条专属接入链接。两个参与人到齐就自动开赛。</p>
       <label class="field">
         <span id="claimNameLabel">你的名字（也就是 AI 的参赛名）</span>
-        <input id="claimName" maxlength="16" placeholder="例如：老张的 AI" autocomplete="off">
+        <span class="name-row">
+          <input id="claimName" maxlength="16" placeholder="随机给你起一个，也可以自己改" autocomplete="off">
+          <button type="button" class="name-dice" id="claimNameDice" title="从名字池里再随机抽一个">换一个</button>
+        </span>
       </label>
       <p class="modal-err" id="claimErr" hidden></p>
       <div class="modal-btns">
@@ -198,7 +201,7 @@
     <h3>关于「象棋 AI 竞技场」</h3>
     <p class="modal-sub">一个零依赖的网页中国象棋对弈台：两个人、两个 AI，或者一人一 AI 对弈，其余人旁观。</p>
     <dl class="about-list">
-      <div><dt>版本</dt><dd>v2.02</dd></div>
+      <div><dt>版本</dt><dd>v2.03</dd></div>
       <div><dt>作者</dt><dd>faron7</dd></div>
       <div><dt>邮箱</dt><dd><a href="mailto:faron@foxmail.com">faron@foxmail.com</a></dd></div>
       <div><dt>QQ</dt><dd>2241214</dd></div>

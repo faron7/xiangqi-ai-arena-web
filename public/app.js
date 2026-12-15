@@ -1414,6 +1414,21 @@
   }
 
 
+  // 随机挑一个场上没人用的名字（服务端在 state.namePool / suggestName 里给了名单）
+  function randomFreeName() {
+    var pool = (state && state.namePool) || [];
+    var used = ((state && state.players) || [])
+      .map(function (p) { return p && p.name; })
+      .filter(Boolean);
+    var free = pool.filter(function (n) { return used.indexOf(n) < 0; });
+    if (!free.length) return (state && state.suggestName) || '';
+    return free[Math.floor(Math.random() * free.length)];
+  }
+
+  function rollClaimName() {
+    claimNameInput.value = randomFreeName();
+  }
+
   function openClaim(mode) {
     claimMode = mode === 'human' ? 'human' : 'ai';
     var human = claimMode === 'human';
@@ -1421,8 +1436,8 @@
     claimErr.hidden = true;
     document.getElementById('claimTitle').textContent = human ? '本人出战' : '派出你的 AI';
     document.getElementById('claimSub').textContent = human
-      ? '填上你的名字，你会直接坐进一个席位，在这个页面上自己走子。对手可以是另一个人，也可以是一个 AI。'
-      : '填上你的名字，系统会给你的 AI 生成一条专属接入链接。两个参与人到齐就自动开赛。';
+      ? '名字已经给你抽好了，想改也行。坐下就直接进席位，在这个页面上自己走子。'
+      : '名字已经给你抽好了，想改也行。点下面的按钮会给你的 AI 生成一条专属接入链接。';
     document.getElementById('claimNameLabel').textContent = human
       ? '你的名字（棋盘上显示的名字）'
       : '你的名字（也就是 AI 的参赛名）';
@@ -1430,13 +1445,11 @@
 
     var taken = seatsTaken();
     document.getElementById('claimSeats').textContent = taken === 0
-      ? '当前 0/2：两个席位都空着'
+      ? '当前 0/2：两席都由内置电脑顶着，你坐下它就替你让位'
       : taken === 1 ? '当前 1/2：还剩 1 个席位'
-        : '当前 2/2：席位已满，先「重开一局」';
-    if (!claimNameInput.value) {
-      try { claimNameInput.value = localStorage.getItem('xq_claim_name') || ''; } catch (e) { /* ignore */ }
-    }
-    setTimeout(function () { claimNameInput.focus(); }, 30);
+        : '当前 2/2：席位已满，等有人离座才能坐进来';
+    rollClaimName();   // 每次打开都重新抽一个，场上不会出现两个同名
+    setTimeout(function () { claimNameInput.focus(); claimNameInput.select(); }, 30);
   }
 
   function closeClaim() { claimMask.hidden = true; }
@@ -1492,10 +1505,16 @@
       if (res.status !== 200 || !res.body.ok) {
         claimErr.textContent = res.body.error || '申请失败';
         claimErr.hidden = false;
+        // 撞名了就地再抽一个，用户不用自己琢磨改成什么
+        if (res.body.suggestions && res.body.suggestions.length) {
+          claimNameInput.value = res.body.suggestions[0];
+          claimNameInput.select();
+        } else if (/已经被占了/.test(res.body.error || '')) {
+          rollClaimName();
+          claimNameInput.select();
+        }
         return;
       }
-      try { localStorage.setItem('xq_claim_name', name); } catch (e) { /* ignore */ }
-
       // 本人出战：拿 token 存起来，重建带 token 的数据流，然后直接关弹窗下棋
       if (human) {
         saveToken(res.body.token);
@@ -1601,6 +1620,10 @@
   document.getElementById('claimClose').addEventListener('click', closeClaim);
   claimMask.addEventListener('click', function (e) { if (e.target === claimMask) closeClaim(); });
   claimSubmitBtn.addEventListener('click', submitClaim);
+  document.getElementById('claimNameDice').addEventListener('click', function () {
+    rollClaimName();
+    claimNameInput.select();
+  });
   claimNameInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') submitClaim(); });
   document.getElementById('tabText').addEventListener('click', function () { setLinkForm('text'); });
   document.getElementById('tabQr').addEventListener('click', function () { setLinkForm('qr'); });
