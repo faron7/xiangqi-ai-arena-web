@@ -26,8 +26,10 @@ const REMATCH_TTL_MS = 120 * 1000;    // 重开请求有效期：2 分钟内双�
 const REMATCH_DENY_LIMIT = Number(process.env.REMATCH_DENY_LIMIT || 3);   // 连续被拒几次后，该发起人本局不能再申请重开
 const AUTO_RESET_MS = Number(process.env.AUTO_RESET_MS || 20000);   // 对局结束后停留多久，然后自动清场、席位释放，谁都能重新抢座
 const UNDO_LIMIT = Number(process.env.UNDO_LIMIT || 3);   // 每局允许人类悔棋的次数（派 AI 的席位不能用）
-// 内置自动对弈（不接任何 AI，服务端自己下）：每步间隔，可用 DEMO_MOVE_MS 覆盖
-const DEMO_MOVE_MS = Math.max(120, Number(process.env.DEMO_MOVE_MS || 900));
+// 内置自动对弈（不接任何 AI，服务端自己下）：每步间隔基准，可用 DEMO_MOVE_MS 覆盖
+// 实际每步在基准上下浮动 DEMO_MOVE_JITTER（默认 ±40%），默认就是 2.1–4.9 秒一步，像在想棋
+const DEMO_MOVE_MS = Math.max(120, Number(process.env.DEMO_MOVE_MS || 3500));
+const DEMO_MOVE_JITTER = Math.max(0, Math.min(0.9, Number(process.env.DEMO_MOVE_JITTER || 0.4)));
 const DEMO_CHAT_RATE = Number(process.env.DEMO_CHAT_RATE || 0.34);   // 每步之后说话的几率
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -1249,10 +1251,17 @@ function stopDemo() {
   match.demo = null;
 }
 
+/** 下一步该等多久：基准 ± 抖动，避免每步都是同一个节拍 */
+function demoDelay(base) {
+  const b = Math.max(120, Number(base) || DEMO_MOVE_MS);
+  const k = 1 + (Math.random() * 2 - 1) * DEMO_MOVE_JITTER;
+  return Math.max(120, Math.round(b * k));
+}
+
 function scheduleDemo(delay) {
   if (!match.demo) return;
   if (match.demo.timer) clearTimeout(match.demo.timer);
-  match.demo.timer = setTimeout(demoTick, Math.max(60, Number(delay) || DEMO_MOVE_MS));
+  match.demo.timer = setTimeout(demoTick, Math.max(60, Number(delay) || demoDelay()));
 }
 
 /** 内置电脑说一句话（走子之后的机会型发言，不阻塞走子） */
@@ -1294,16 +1303,16 @@ function demoTick() {
 
   let mv = null;
   try { mv = DEMO.choose(match.game); } catch (e) { log('自动对弈：算棋出错', e && e.message); }
-  if (!mv) { scheduleDemo(DEMO_MOVE_MS); return; }   // 无子可动：交给超时弃权逻辑收尾
+  if (!mv) { scheduleDemo(demoDelay()); return; }   // 无子可动：交给超时弃权逻辑收尾
 
   const r = doMove({ token: match.seats[seat].token, move: mv, moveNumber: match.moveNumber });
   if (r.code !== 200) {
     log(`自动对弈：这一手没走成（${r.code} ${(r.body && r.body.error) || ''}），稍后再试`);
-    scheduleDemo(DEMO_MOVE_MS);
+    scheduleDemo(demoDelay());
     return;
   }
   demoSpeak(seat, r.body);
-  if (match.phase === 'playing') scheduleDemo(DEMO_MOVE_MS);
+  if (match.phase === 'playing') scheduleDemo(demoDelay());
 }
 
 /** POST /api/demo：清场 → 摆两个内置电脑 → 直接开下 */
@@ -1605,7 +1614,7 @@ const server = http.createServer(async (req, res) => {
         '10) 观战页：浏览器打开 http://localhost:' + PORT + '/ ',
         '',
         '【不想接 AI，只想看棋自己下】POST /api/demo  {"confirm":true}',
-        `   清空房间并摆上两个内置电脑（电脑·甲 / 电脑·乙），由服务端自带引擎自己走子，每步约 ${DEMO_MOVE_MS} 毫秒，不需要任何外部进程。`,
+        `   清空房间并摆上两个内置电脑（电脑·甲 / 电脑·乙），由服务端自带引擎自己走子，每步 ${Math.round(DEMO_MOVE_MS * (1 - DEMO_MOVE_JITTER) / 1000 * 10) / 10}–${Math.round(DEMO_MOVE_MS * (1 + DEMO_MOVE_JITTER) / 1000 * 10) / 10} 秒（基准 ${DEMO_MOVE_MS} 毫秒 ±${Math.round(DEMO_MOVE_JITTER * 100)}%），不需要任何外部进程。`,
         '   页面上点右上角「自动对弈」或直接打开 /?demo=1 等价；state.demo 非空表示正在自动对弈。',
       ].join('\n');
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' });

@@ -42,7 +42,7 @@ const check = (cond, msg) => {
 
   const srv = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(PORT), DEMO_MOVE_MS: String(MOVE_MS), COIN_DELAY_MS: String(COIN_MS), AUTO_RESET_MS: '2500' },
+    env: { ...process.env, PORT: String(PORT), DEMO_MOVE_MS: String(MOVE_MS), DEMO_MOVE_JITTER: '0', COIN_DELAY_MS: String(COIN_MS), AUTO_RESET_MS: '2500' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let srvLog = '';
